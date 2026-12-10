@@ -116,7 +116,23 @@ internal static class TouchBarActions
         0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B };
     internal static readonly string[] Names = { "No action", "Esc", "Mute", "Volume down", "Volume up",
         "Play / pause", "Previous track", "Next track", "F1", "F2", "F3", "F4", "F5", "F6",
-        "F7", "F8", "F9", "F10", "F11", "F12" };
+        "F7", "F8", "F9", "F10", "F11", "F12",
+        "Task View", "Search", "Show Desktop", "Calculator", "Screenshot" };
+
+    // Short captions and Segoe MDL2 glyphs for drawing keys (null glyph = text-only key).
+    internal static readonly string[] Captions = { "", "esc", "Mute", "Volume –", "Volume +", "Play / Pause",
+        "Previous", "Next", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        "Task View", "Search", "Desktop", "Calculator", "Screenshot" };
+    internal static readonly string[] Glyphs = { null, null, "", "", "", "",
+        "", "", null, null, null, null, null, null, null, null, null, null, null, null,
+        "", "", "", "", "" };
+
+    private const ushort Win = 0x5B, Shift = 0x10;
+    private static readonly ushort[][] Combos =
+    {
+        new ushort[] { Win, 0x09 }, new ushort[] { Win, 0x53 }, new ushort[] { Win, 0x44 }, null,
+        new ushort[] { Win, Shift, 0x53 }
+    };
 
     internal static int TileAt(double position, int count)
     {
@@ -127,6 +143,24 @@ internal static class TouchBarActions
 
     internal static void Press(int action)
     {
+        if (action >= Keys.Length && action < Names.Length)
+        {
+            ushort[] combo = Combos[action - Keys.Length];
+            if (combo == null)
+            {
+                try { using (System.Diagnostics.Process.Start("calc.exe")) { } }
+                catch (Exception) { }
+                return;
+            }
+            var sequence = new Input[combo.Length * 2];
+            for (int i = 0; i < combo.Length; i++)
+            {
+                sequence[i] = new Input { Type = 1, Value = new InputValue { Keyboard = new KeyboardInput { Key = combo[i] } } };
+                sequence[sequence.Length - 1 - i] = new Input { Type = 1, Value = new InputValue { Keyboard = new KeyboardInput { Key = combo[i], Flags = 2u } } };
+            }
+            SendInput((uint)sequence.Length, sequence, Marshal.SizeOf(typeof(Input)));
+            return;
+        }
         if (action <= 0 || action >= Keys.Length)
             return;
 

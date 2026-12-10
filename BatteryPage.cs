@@ -9,62 +9,6 @@ using System.Xml;
 
 internal sealed partial class ControlPanel
 {
-    private void BuildBattery(TableLayoutPanel page)
-    {
-        var summary = LabelFor(preview ? "Preview mode" : "Reading Windows battery telemetry…", 11, Muted);
-        AddRow(page, summary, 52);
-        var readings = new TextBox
-        {
-            Dock = DockStyle.Fill, BackColor = Surface, ForeColor = ForeColor,
-            BorderStyle = BorderStyle.FixedSingle, Multiline = true,
-            ReadOnly = true, ScrollBars = ScrollBars.Vertical, AccessibleName = "Battery health readings"
-        };
-        AddRow(page, readings, 176);
-        var buttons = ButtonRow();
-        var refresh = Action("Refresh battery", true);
-        refresh.Enabled = !preview;
-        buttons.Controls.Add(refresh);
-        var processor = Action("CPU limits");
-        processor.Enabled = !preview;
-        processor.Click += delegate { ShowProcessorPower(); };
-        buttons.Controls.Add(processor);
-        var limit = Action("Charge limit");
-        limit.Enabled = !preview && String.Equals(model, "MacBookPro15,2", StringComparison.OrdinalIgnoreCase);
-        limit.Click += async delegate
-        {
-            limit.Enabled = false;
-            try { await ShowChargeLimit(); }
-            finally { if (!limit.IsDisposed) limit.Enabled = true; }
-        };
-        buttons.Controls.Add(limit);
-        AddRow(page, buttons, 51);
-
-        Func<Task> update = async delegate
-        {
-            refresh.Enabled = false;
-            summary.Text = ReadBatteryStatus();
-            try
-            {
-                string result = await Task.Run((Func<string>)ReadBatteryHealth);
-                if (!readings.IsDisposed)
-                    readings.Text = result;
-            }
-            catch (Exception ex)
-            {
-                if (!readings.IsDisposed)
-                    readings.Text = "Battery health unavailable. " + ex.Message;
-            }
-            finally
-            {
-                if (!refresh.IsDisposed)
-                    refresh.Enabled = true;
-            }
-        };
-        refresh.Click += async delegate { await update(); };
-        if (!preview)
-            refresh.PerformClick();
-    }
-
     private async Task ShowChargeLimit()
     {
         const string title = "Firmware charge limit";

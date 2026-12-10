@@ -1,28 +1,42 @@
 # T2 Control
 
-A portable Windows control panel for the 2018 MacBook Pro A1989. Run **T2 Control.exe** on 64-bit Windows. Use `--preview` to explore the UI with hardware queries disabled. Minimize the normal app to the notification area. Click the tray icon to restore it or use its menu to exit.
+A portable Windows control panel for the 2018 MacBook Pro A1989, part of a longer-term effort toward a free and open-source Boot Camp alternative (see [ROADMAP.md](ROADMAP.md)). Run **T2 Control.exe** on 64-bit Windows. Use `--preview` to explore the UI with hardware queries disabled. Minimize the normal app to the notification area. Click the tray icon to restore it or use its menu to exit. **Other → Start T2 Control on login** adds a per-user Run entry that starts the app in the tray (`--tray`).
+
+## Interface
+
+The December 2026 redesign replaces the tabbed layout with one main window and two secondary windows. Hardware behaviour is unchanged unless noted. The redesigned controls below are **implemented but not yet validated on hardware**.
+
+- **Main window.** Power Mode tiles, Fan Mode tiles, a CPU Power Limit slider, Touch Bar brightness and **Customize**, Battery, Other options, and **About / Tools / Quit**.
+- **Power Mode.** Each preset writes the maximum processor state of the active Windows power plan (plugged in / on battery): Silent 60/50 %, Balanced 99/99 % (Turbo Boost off), Performance 100/99 %, Turbo 100/100 %. Turbo also starts fan Boost when cooling is set up. Silent returns fans to Auto. Values that match no preset show as **Custom**, which opens Fans and Power. These are processor-state percentages, not package watt limits.
+- **CPU Power Limit.** Sets the maximum processor state for the power source in use.
+- **Fan Mode.** **Auto** restores firmware control. **Boost** and **Curve** start the existing fan worker. **Curves** opens Fans and Power.
+- **Fans and Power** (`--fans-power`). Power behaviour preset, plugged-in and battery sliders, saved CPU profiles, and draggable Fan 1 / Fan 2 curves. Curves now persist in `%LOCALAPPDATA%\T2 Control\FanCurves.txt`.
+- **Touch Bar Customization** (`--touch-bar`). Eight keys with System, F-Keys and Custom layouts. Click or drag items onto keys, drag keys to reorder, and right-click a key to clear it. **Apply** saves the layout, sends it to the display when the DFRDisplayKm interface exists, and enables touch input. New actions: Task View, Search, Show Desktop, Calculator and Screenshot. Six-label layout files from earlier versions still import.
+- **Touch Bar brightness.** The slider maps to the HID modes Off, Dim and Full. The current mode is read when the app starts.
+- **Tools** (`--tools`). The former Diagnostics page: inventory scan and report, Fan details, Trackpad (`--trackpad`), Startup Disk and Audio (`--audio`).
+- **Display scaling.** The app is system-DPI aware and renders sharply at the scaling set when it starts. Verified visually at 200 % on the A1989, including the Trackpad and Audio dialogs with live data. Other scaling levels and Startup Disk are listed in [TESTING.md](TESTING.md).
 
 ## Cooling
 
-Open **Cooling → Set up cooling** while connected to the internet. The app downloads and verifies the signed Apple T2 module from [PawnIO.Modules 0.2.12](https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12) and stores it in the user's local app data.
+Select **Set up cooling** under Fan Mode while connected to the internet. The app downloads and verifies the signed Apple T2 module from [PawnIO.Modules 0.2.12](https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12) and stores it in the user's local app data.
 
-If the PawnIO device is missing, the app downloads and launches the official [PawnIO 2.2.0 installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0). Approve the Windows prompt and follow the installer's prompts. If PawnIO requires administrator access for readings, select **Continue as administrator** to reopen directly to Cooling. If setup reports that Windows needs a restart, restart and select **Set up cooling** again.
+If the PawnIO device is missing, the app downloads and launches the official [PawnIO 2.2.0 installer](https://github.com/namazso/PawnIO.Setup/releases/tag/2.2.0). Approve the Windows prompt and follow the installer's prompts. If PawnIO requires administrator access for readings, select **Run as admin** to reopen the app elevated and read the fans. If setup reports that Windows needs a restart, restart and select **Set up cooling** again.
 
-After setup the app reads both fans and a CPU temperature sensor when available. Select **Refresh readings** to update the temperature and add another RPM sample to the session charts. **Auto-refresh** samples every three seconds while Cooling is visible after the first successful read. **Fan details** shows the control mode and SMC-reported minimum, maximum and target RPM for each fan. The A1989 test returned CPU PECI (TCXC). Sensor keys were cross-checked against [RPMac](https://github.com/golirt1/RPMAC/blob/38f1c28efa5bfe4316cb147367e7506c0a8ab0c9/src/gui/Smc.cs). On the reference Mac, **Boost fans** requests both firmware-reported maximums for eight seconds. **End boost** returns control sooner. The boost requires both fans to start in automatic mode and verifies the target and restored mode through SMC readback. A normal close or suspend notification requests cancellation. The separate boost worker also detects the control panel process exiting and restores both fans. On the A1989, terminating a dedicated control panel test process restored both automatic mode flags in under one second. If both processes are terminated, this recovery path cannot run. Sleep/wake recovery remains unverified. Select **Edit fan curves** to draft independent curves. Edit the percentage fields or drag chart points, then select **Keep draft** to retain the edits until the app closes. Draft curves are kept for the current session. Select **Apply curves** to start temperature-based manual control and **End curves** to restore automatic mode. Curves must rise or stay level. Percentage points scale across the firmware RPM range for each fan, with a floor at its initial automatic target. The worker recalculates targets every two seconds and hands control back to Apple if CPU PECI becomes unavailable, reaches 95 °C, or the SMC reports a fan-control problem.
+After setup the app reads both fans and a CPU temperature sensor when available. Select **Refresh** to update the temperature and fan speeds shown in the Power Mode and Fan Mode headers. **Other → Auto-refresh fan readings** samples every three seconds after the first successful read. **Tools → Fan details** shows the control mode and SMC-reported minimum, maximum and target RPM for each fan. The A1989 test returned CPU PECI (TCXC). Sensor keys were cross-checked against [RPMac](https://github.com/golirt1/RPMAC/blob/38f1c28efa5bfe4316cb147367e7506c0a8ab0c9/src/gui/Smc.cs). On the reference Mac, **Boost** requests both firmware-reported maximums for eight seconds. Selecting **Auto** returns control sooner. The boost requires both fans to start in automatic mode and verifies the target and restored mode through SMC readback. A normal close or suspend notification requests cancellation. The separate boost worker also detects the control panel process exiting and restores both fans. On the A1989, terminating a dedicated control panel test process restored both automatic mode flags in under one second. If both processes are terminated, this recovery path cannot run. Sleep/wake recovery remains unverified. Select **Curves** to open Fans and Power and drag the chart points of each fan. **Apply Custom Fan Curve** saves both curves and, when cooling is set up, starts temperature-based manual control. Select **Auto** to restore automatic mode. Curves must rise or stay level. Percentage points scale across the firmware RPM range for each fan, with a floor at its initial automatic target. The worker recalculates targets every two seconds and hands control back to Apple if CPU PECI becomes unavailable, reaches 95 °C, or the SMC reports a fan-control problem.
 
 The compact layout and stacked fan charts are inspired by [G-Helper](https://github.com/seerge/g-helper). The signed AppleT2Smc module is by golirt1 and is distributed under LGPL-2.1-or-later. The driver and module are separate dependencies downloaded directly from their upstream releases.
 
 ## Touch Bar
 
-Open **Touch Bar** to edit the six display labels and assign actions. Available bindings include Esc, F1–F12, volume, and media keys. Click a preview tile to check its binding without sending a key. Drag a tile to move its label and action together. Use **Export layout** to keep a named setup and **Import layout** to open it later. **Save layout** makes the current layout the default. Leave a label blank to hide that tile. **Save layout** stores labels and bindings under local app data in the T2 Control folder.
+Select **Touch Bar → Customize** to arrange eight keys (see Interface above). Available bindings include Esc, F1–F12, volume, media keys, Task View, Search, Show Desktop, Calculator and Screenshot. Use **Export** to keep a named setup and **Import** to open it later. **Apply** stores the layout under local app data in the T2 Control folder. Empty keys are not drawn.
 
 After sending a layout, T2 Control tries to open the Apple Touch Bar digitizer and maps a new touch to the corresponding tile. It uses the bindings from the last layout sent. Clearing the display or exiting T2 Control stops touch handling. Physical touch input has not been validated.
 
 Digitizer discovery and report mapping follow [DFRContentHost](https://github.com/imbushuo/DFRContentHost/tree/9d9d471274229684ba63c58b32c95b92f7e0176d) (MIT). The executable embeds HidSharp 2.1.0 (Apache-2.0). The source bundle and embedded notices include the respective licenses.
 
-**Check driver** looks for the DFRDisplayKm device interface. When found, **Show on Touch Bar** sends a complete 2170 × 60 framebuffer and **Clear display** blanks it. Preview mode disables saving and hardware access.
+**Apply** looks for the DFRDisplayKm device interface. When found, it sends a complete 2170 × 60 framebuffer with icon keys. The redesign removed the separate **Clear display** command. Preview mode disables saving and hardware access.
 
-**Full brightness** and **Dim Touch Bar** use the Touch Bar's separate Apple HID brightness interface. Both commands were confirmed by device readback on the A1989 with the stock Boot Camp driver. They apply once when clicked, so Boot Camp can still change brightness on input or idle.
+The brightness slider uses the Touch Bar's separate Apple HID brightness interface. The Full and Dim modes were confirmed by device readback on the A1989 with the stock Boot Camp driver. The Off position is untested. Changes apply once, so Boot Camp can still change brightness on input or idle.
 
 The preferred development candidate is the MIT-licensed [DFRDisplayKm-UMDF port](https://github.com/awalol/DFRDisplayKm-UMDF/tree/3d0bc3a62715b8188b12bc6498228cb0065911bb). Its source archive is included. The port preserves the display interface used by T2 Control and runs its custom driver code in user mode. The upstream test package uses publisher certificate trust and requires A1989 validation, including the Apple USB composite parent configuration. The source bundle also includes the original MIT-licensed DFRDisplayKm source from commit [360a53fcf33e291d8047fd888d0ecc2b16d86e7b](https://github.com/imbushuo/DFRDisplayKm/tree/360a53fcf33e291d8047fd888d0ecc2b16d86e7b). Its archive contains the Visual Studio solution, INF, sample userspace code, and license. Build the driver separately with a compatible Visual Studio and Windows Driver Kit. The T2 Control app build does not build or install a driver. A separate x64 development-signed UMDF package was built and passed the nine upstream protocol tests. Windows publisher trust and on-device binding are pending.
 
@@ -76,7 +90,7 @@ The reference driver is test-signed. It was loaded while Windows was already run
 
 ## Battery
 
-Open **Battery** to see the current charge, power source, and the capacities reported by Windows. The health estimate divides the full charge capacity by the design capacity. Windows may omit the cycle count. **Refresh battery** collects a fresh snapshot. This page does not change charging settings.
+The **Battery** section shows the current charge and power source, plus the health estimate and cycle count from the Windows battery report. The health estimate divides the full charge capacity by the design capacity. Windows may omit the cycle count. The section updates when the power source changes. It does not change charging settings.
 
 ### Firmware charge limit
 
@@ -86,29 +100,29 @@ The app source bundle includes a source-only patch against [PawnIO.Modules 0.2.1
 
 ### CPU limits
 
-From **Battery → CPU limits**, set the maximum processor state separately for plugged-in and battery power. Enter a name and select **Save profile** to keep several AC/battery pairs. Select a saved profile to load its values. **Apply** updates the active Windows power plan and reads it back. **Undo last change** restores the prior values during the current app session if that plan and its settings are still active. Applied settings persist after exit. This limits the Windows processor performance state as a percentage. CPU package watt limits remain pending.
+From **Fans and Power**, set the maximum processor state separately for plugged-in and battery power. Select **Save as…** to keep several AC/battery pairs. Select a saved profile to load its values. **Apply Power Limits** updates the active Windows power plan and reads it back. The redesign removed **Undo last change**; reapply a saved profile instead. Applied settings persist after exit. This limits the Windows processor performance state as a percentage. CPU package watt limits remain pending.
 
 The Windows power profile interop is adapted from [BootCampPerformanceControl at c222861](https://github.com/mksolutionsuniversal/BootCampPerformanceControl/tree/c2228614a1a56a7230d2732d1d14ca5846d3eff7) under the MIT license. The source bundle includes its license.
 
 ## Diagnostics
 
-Select **Scan this PC** to record the model, Windows build, present devices, signed drivers and Windows device-error codes. **Copy report** copies the inventory.
+Open **Tools** and select **Scan this PC** to record the model, Windows build, present devices, signed drivers and Windows device-error codes. **Copy report** copies the inventory.
 
 ### Trackpad driver preparation
 
-Open **Diagnostics → Trackpad** to see the current A1989 USB trackpad driver and Windows device status. **Back up driver** saves the bound driver package from the Windows driver store. **Save candidate** verifies the checksum of the [Microsoft-signed upstream release](https://github.com/imbushuo/mac-precision-touchpad/releases/tag/2105-3979) and saves its original archive. The candidate INF matches USB VID 05AC, PID 0277, interface 02. The [Wellspring release](https://github.com/Osaul4ik/wellspring-ptp/releases/tag/4012) omits that ID. **Windows settings** opens the existing Windows touchpad controls.
+Open **Tools → Trackpad** to see the current A1989 USB trackpad driver and Windows device status. **Back up driver** saves the bound driver package from the Windows driver store. **Save candidate** verifies the checksum of the [Microsoft-signed upstream release](https://github.com/imbushuo/mac-precision-touchpad/releases/tag/2105-3979) and saves its original archive. The candidate INF matches USB VID 05AC, PID 0277, interface 02. The [Wellspring release](https://github.com/Osaul4ik/wellspring-ptp/releases/tag/4012) omits that ID. **Windows settings** opens the existing Windows touchpad controls.
 
 The A1989 currently uses Apple 6.1.8000.6 (oem64.inf). The app tested package backup and candidate preparation while leaving that binding active. Candidate installation, rollback, automatic loading after reboot, and trackpad behavior require hardware validation.
 
 ### Audio
 
-Open **Diagnostics → Audio** to see the built-in Apple speaker endpoint, Windows mix format, current volume or mute state, and default input and output. **Test left** and **Test right** play a quiet, 450 ms tone through the selected stereo channel of the Apple speakers using Windows shared-mode audio. The tests use [NAudio Core and WASAPI 2.2.1](https://github.com/naudio/NAudio/tree/v2.2.1), included under the MIT license.
+Open **Tools → Audio** to see the built-in Apple speaker endpoint, Windows mix format, current volume or mute state, and default input and output. **Test left** and **Test right** play a quiet, 450 ms tone through the selected stereo channel of the Apple speakers using Windows shared-mode audio. The tests use [NAudio Core and WASAPI 2.2.1](https://github.com/naudio/NAudio/tree/v2.2.1), included under the MIT license.
 
 On the A1989, Windows reported stereo 48 kHz and completed both channel playback requests. Acoustic separation and output quality require listening measurements. The [T2 Linux audio reference](https://github.com/kekrby/t2-better-audio) uses a different driver and audio stack. Windows-specific speaker tuning and an open-source replacement audio driver remain pending.
 
 ### Startup Disk
 
-Open **Diagnostics → Startup Disk**. The app checks for APFS and HFS+ GPT partitions and looks for an active UEFI boot option whose macOS loader path and partition GUID match. Inspecting firmware requires administrator access. With a verified entry selected, **Restart in macOS** asks for confirmation, schedules one boot through UEFI BootNext, verifies the write, and requests a Windows restart. If another one-time boot is already scheduled, the app reports the conflict.
+Open **Tools → Startup Disk**. The app checks for APFS and HFS+ GPT partitions and looks for an active UEFI boot option whose macOS loader path and partition GUID match. Inspecting firmware requires administrator access. With a verified entry selected, **Restart in macOS** asks for confirmation, schedules one boot through UEFI BootNext, verifies the write, and requests a Windows restart. If another one-time boot is already scheduled, the app reports the conflict.
 
 The A1989 test found only Windows system, reserved, data, and recovery partitions. Restart remained disabled. Parser checks covered a macOS EFI path, Windows and inactive entries, ambiguous paths, and malformed records. BootNext write and reboot require a dual-boot test system. Permanent startup disk selection and Apple-specific boot entries without an explicit EFI file path remain pending.
 
@@ -120,7 +134,8 @@ The first hardware test is the 2018 A1989 with Windows 10 as its only OS and Boo
 
 | Feature | A1989 / Windows 10 22H2 (19045.7940) | Windows 11 and other Intel T2 Macs |
 | --- | --- | --- |
-| Control panel, tray and inventory | Tested | Unverified |
+| Control panel, tray and inventory | Tested before the December 2026 redesign. Redesigned windows verified in `--preview` only | Unverified |
+| Power Mode presets, Fan Mode tiles, login start, Touch Bar customizer and extra actions | Implemented. Hardware validation pending | Unverified |
 | Fan RPM | Both fans previously read via PawnIO, including after reopening | Unverified |
 | CPU temperature | CPU PECI (TCXC) read alongside both fans, on refresh and after reopening | Unverified |
 | Fan control | Timed boost, early cancel and automatic restoration after forced control panel exit verified. Custom curves implemented. Sleep/wake recovery and the live 95 °C cutoff remain unverified | Unverified |
@@ -136,6 +151,10 @@ The first hardware test is the 2018 A1989 with Windows 10 as its only OS and Boo
 | Experimental Touch ID and Windows Hello | Pending | Pending |
 | Driver management | PawnIO dependency setup only. Update, removal and rollback pending | Pending |
 | Sleep, wake, shutdown and restart | Validation pending | Validation pending |
+
+## Testing
+
+Use [TESTING.md](TESTING.md) after each significant change. It covers display scaling, power modes, fan control including sleep and forced exit, the Touch Bar, battery, login start and Tools.
 
 ## Build
 

@@ -1,0 +1,320 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+// Fan curve chart: percent of the fan's range against CPU temperature. Drag a point to change it;
+// neighbours move with it so the curve always rises or stays level.
+internal sealed class FanCurveChart : UiControl
+{
+    private static readonly int[] Temperatures = CoolingHardware.CurveTemperatures;
+    internal int[] Curve;
+    internal Color LineColor;
+    internal event EventHandler CurveChanged;
+    private int drag = -1;
+
+    internal FanCurveChart(string title, int[] curve, Color color)
+    {
+        Text = title;
+        Curve = curve;
+        LineColor = color;
+        Font = new Font("Segoe UI", 10f);
+        Cursor = Cursors.Default;
+        AccessibleName = title;
+    }
+
+    private Rectangle Plot() { return new Rectangle((int)S(50), (int)S(38), Math.Max(1, Width - (int)S(68)), Math.Max(1, Height - (int)S(72))); }
+
+    private int PointX(Rectangle plot, int i)
+    {
+        return plot.Left + (Temperatures[i] - Temperatures[0]) * plot.Width / (Temperatures[Temperatures.Length - 1] - Temperatures[0]);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        Rectangle plot = Plot();
+        if (e.Button != MouseButtons.Left || !Rectangle.Inflate(plot, (int)S(12), (int)S(12)).Contains(e.Location)) return;
+        drag = 0;
+        for (int i = 1; i < Curve.Length; i++)
+            if (Math.Abs(e.X - PointX(plot, i)) < Math.Abs(e.X - PointX(plot, drag))) drag = i;
+        Capture = true;
+        SetAt(e.Y);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        Rectangle plot = Plot();
+        if (drag >= 0) { SetAt(e.Y); return; }
+        bool near = false;
+        for (int i = 0; i < Curve.Length; i++)
+        {
+            int y = plot.Bottom - Curve[i] * plot.Height / 100;
+            if (Math.Abs(e.X - PointX(plot, i)) < S(10) && Math.Abs(e.Y - y) < S(10)) near = true;
+        }
+        Cursor = near ? Cursors.SizeNS : Cursors.Default;
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); drag = -1; Capture = false; }
+
+    private void SetAt(int y)
+    {
+        Rectangle plot = Plot();
+        int value = Math.Max(0, Math.Min(100, (int)Math.Round(100.0 * (plot.Bottom - y) / plot.Height)));
+        Curve[drag] = value;
+        for (int i = drag + 1; i < Curve.Length; i++) Curve[i] = Math.Max(Curve[i], value);
+        for (int i = drag - 1; i >= 0; i--) Curve[i] = Math.Min(Curve[i], value);
+        Invalidate();
+        if (CurveChanged != null) CurveChanged(this, EventArgs.Empty);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = Prepare(e);
+        Theme.FillRound(g, Theme.Card, new RectangleF(0, 0, Width - 1, Height - 1), S(8));
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(0, (int)S(8), Width, (int)S(22)), Theme.Text, TextFormatFlags.HorizontalCenter);
+        Rectangle plot = Plot();
+        using (var small = new Font("Segoe UI", 9f))
+        using (var grid = new Pen(Color.FromArgb(62, 62, 62)))
+        {
+            for (int v = 0; v <= 100; v += 25)
+            {
+                int y = plot.Bottom - v * plot.Height / 100;
+                g.DrawLine(grid, plot.Left, y, plot.Right, y);
+                TextRenderer.DrawText(g, v == 0 ? "OFF" : v + "%", small, new Rectangle(0, y - (int)S(9), plot.Left - (int)S(6), (int)S(18)), Theme.Muted,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+            }
+            for (int i = 0; i < Temperatures.Length; i++)
+            {
+                int x = PointX(plot, i);
+                g.DrawLine(grid, x, plot.Top, x, plot.Bottom);
+                TextRenderer.DrawText(g, Temperatures[i].ToString(), small, new Rectangle(x - (int)S(20), plot.Bottom + (int)S(6), (int)S(40), (int)S(18)), Theme.Muted,
+                    TextFormatFlags.HorizontalCenter);
+            }
+        }
+        var points = new Point[Curve.Length];
+        for (int i = 0; i < points.Length; i++)
+            points[i] = new Point(PointX(plot, i), plot.Bottom - Curve[i] * plot.Height / 100);
+        using (var line = new Pen(LineColor, S(2.2f)))
+            g.DrawLines(line, points);
+        using (var fill = new SolidBrush(LineColor))
+            foreach (Point p in points)
+                g.FillEllipse(fill, p.X - S(6), p.Y - S(6), S(12), S(12));
+    }
+}
+
+internal sealed partial class ControlPanel
+{
+    private static readonly string CpuProfilesPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "T2 Control", "CpuProfiles.xml");
+
+    private void ShowFansAndPower()
+    {
+        using (Form dialog = Theme.NewWindow("Fans and Power — " + FriendlyModel(model), 760, 620))
+        {
+            const int L = 18, LW = 260, R = 300, RW = 442;
+            int y = 16;
+
+            // ── Power behavior ──
+            Place(dialog, new Header("", "Power Behavior"), L, y, LW, 30);
+            y += 38;
+            var behavior = Place(dialog, Dark.Combo("Silent", "Balanced (Recommended)", "Performance", "Turbo", "Custom"), L, y, LW, 32);
+            y += 50;
+            Place(dialog, new Header("", "CPU Max State"), L, y, LW, 30);
+            y += 36;
+            Place(dialog, new Caption("Plugged in", 10.5f), L, y, LW - 90, 24);
+            var acValue = Place(dialog, new Caption("", 10.5f, null, true), L + LW - 90, y, 90, 24);
+            acValue.TextAlign = ContentAlignment.MiddleRight;
+            y += 24;
+            var ac = Place(dialog, new Slider { Minimum = 5, Maximum = 100, AccessibleName = "Plugged-in processor limit" }, L - 4, y, LW + 8, 28);
+            y += 38;
+            Place(dialog, new Caption("On battery", 10.5f), L, y, LW - 90, 24);
+            var dcValue = Place(dialog, new Caption("", 10.5f, null, true), L + LW - 90, y, 90, 24);
+            dcValue.TextAlign = ContentAlignment.MiddleRight;
+            y += 24;
+            var dc = Place(dialog, new Slider { Minimum = 5, Maximum = 100, AccessibleName = "Battery processor limit" }, L - 4, y, LW + 8, 28);
+            y += 34;
+            Place(dialog, new Caption("Below 100 % turns Turbo Boost off.", 9.5f, Theme.Muted), L, y, LW, 22);
+            y += 36;
+
+            Place(dialog, new Header("", "Saved Profiles"), L, y, LW, 30);
+            y += 38;
+            var profiles = Place(dialog, Dark.Combo(), L, y, LW, 32);
+            y += 44;
+            var saveProfile = Place(dialog, new FlatButton("", "Save as…"), L, y, (LW - 8) / 2, 36);
+            var deleteProfile = Place(dialog, new FlatButton("", "Delete"), L + (LW + 8) / 2, y, (LW - 8) / 2, 36);
+            y += 50;
+            var applyPower = Place(dialog, new FlatButton("", "Apply Power Limits", true), L, y, LW, 42);
+
+            // ── Fan curves ──
+            Place(dialog, new Header("", "Fan Curves"), R, 16, RW, 30);
+            var draft = new[] { (int[])fanCurves[0].Clone(), (int[])fanCurves[1].Clone() };
+            var fan1 = Place(dialog, new FanCurveChart("Fan 1 Profile, % / °C", draft[0], Theme.Accent), R, 54, RW, 236);
+            var fan2 = Place(dialog, new FanCurveChart("Fan 2 Profile, % / °C", draft[1], Theme.Red), R, 300, RW, 236);
+            var link = Place(dialog, new Check("Same curve for both fans"), R, 538, RW, 26);
+
+            var defaults = Place(dialog, new FlatButton("", "Factory Defaults"), L, 566, LW, 40);
+            var status = Place(dialog, new Caption("", 9.5f, Theme.Muted), R, 570, RW - 250, 36);
+            var applyCurves = Place(dialog, new FlatButton("", "Apply Custom Fan Curve", true), R + RW - 240, 566, 240, 40);
+
+            // ── Behaviour ──
+            bool syncing = false;
+            Action matchBehavior = delegate
+            {
+                int match = 4;
+                for (int i = 0; i < ModeLimits.Length; i++)
+                    if (ac.Value == ModeLimits[i][0] && dc.Value == ModeLimits[i][1]) match = i;
+                syncing = true;
+                behavior.SelectedIndex = match;
+                syncing = false;
+            };
+            ac.ValueChanged += delegate { acValue.Text = ac.Value + " %"; matchBehavior(); };
+            dc.ValueChanged += delegate { dcValue.Text = dc.Value + " %"; matchBehavior(); };
+            behavior.SelectedIndexChanged += delegate
+            {
+                if (syncing || behavior.SelectedIndex >= 4) return;
+                ac.Value = (int)ModeLimits[behavior.SelectedIndex][0];
+                dc.Value = (int)ModeLimits[behavior.SelectedIndex][1];
+            };
+            ac.Value = power != null ? (int)Math.Max(5, power.Ac) : 100;
+            dc.Value = power != null ? (int)Math.Max(5, power.Dc) : 100;
+            acValue.Text = ac.Value + " %";
+            dcValue.Text = dc.Value + " %";
+            matchBehavior();
+            ac.Enabled = dc.Enabled = behavior.Enabled = applyPower.Enabled = power != null || preview;
+
+            var store = new CpuProfileStore(CpuProfilesPath);
+            Action<List<CpuProfile>> populate = values =>
+            {
+                profiles.Items.Clear();
+                profiles.Items.AddRange(values.ToArray());
+                deleteProfile.Enabled = false;
+            };
+            try { populate(store.Load()); }
+            catch (Exception ex) { status.Text = ex.Message; }
+            profiles.SelectedIndexChanged += delegate
+            {
+                var selected = profiles.SelectedItem as CpuProfile;
+                deleteProfile.Enabled = selected != null;
+                if (selected == null) return;
+                ac.Value = (int)Math.Max(5, selected.PluggedIn);
+                dc.Value = (int)Math.Max(5, selected.Battery);
+                status.Text = "Profile loaded. Apply Power Limits to use it.";
+            };
+            saveProfile.Click += delegate
+            {
+                string name = Prompt(dialog, "Save CPU profile", "Profile name");
+                if (name == null) return;
+                try
+                {
+                    populate(store.Update(name, (uint)ac.Value, (uint)dc.Value, false));
+                    status.Text = "Profile saved.";
+                }
+                catch (Exception ex) { status.Text = ex.Message; }
+            };
+            deleteProfile.Click += delegate
+            {
+                var selected = profiles.SelectedItem as CpuProfile;
+                if (selected == null || MessageBox.Show(dialog, "Delete “" + selected.Name + "”?", "Delete CPU profile",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                try
+                {
+                    populate(store.Update(selected.Name, 0, 0, true));
+                    status.Text = "Profile deleted.";
+                }
+                catch (Exception ex) { status.Text = ex.Message; }
+            };
+            applyPower.Click += delegate
+            {
+                if (preview) { status.Text = "Preview mode. Limits were not applied."; return; }
+                string error;
+                status.Text = ApplyProcessorLimits((uint)ac.Value, (uint)dc.Value, out error)
+                    ? "Windows confirmed both CPU limits." : error;
+            };
+
+            bool linking = false;
+            link.CheckedChanged += delegate
+            {
+                if (!link.Checked) return;
+                Array.Copy(draft[0], draft[1], draft[0].Length);
+                fan2.Invalidate();
+            };
+            fan1.CurveChanged += delegate
+            {
+                if (!link.Checked || linking) return;
+                Array.Copy(draft[0], draft[1], draft[0].Length);
+                fan2.Invalidate();
+            };
+            fan2.CurveChanged += delegate
+            {
+                if (!link.Checked) return;
+                linking = true;
+                Array.Copy(draft[1], draft[0], draft[1].Length);
+                fan1.Invalidate();
+                linking = false;
+            };
+            defaults.Click += delegate
+            {
+                Array.Copy(DefaultCurve(), draft[0], draft[0].Length);
+                Array.Copy(DefaultCurve(), draft[1], draft[1].Length);
+                fan1.Invalidate();
+                fan2.Invalidate();
+                status.Text = "Default curves restored. Apply to use them.";
+            };
+            applyCurves.Click += async delegate
+            {
+                try { CoolingHardware.ValidateCurves(draft); }
+                catch (ArgumentException ex) { status.Text = ex.Message; return; }
+                Array.Copy(draft[0], fanCurves[0], draft[0].Length);
+                Array.Copy(draft[1], fanCurves[1], draft[1].Length);
+                if (!preview) SaveFanCurves();
+                if (preview || !coolingReady)
+                {
+                    status.Text = preview ? "Curves kept for this preview." : "Curves saved. Set up cooling in the main window to run them.";
+                    return;
+                }
+                status.Text = "Curves saved and applied.";
+                await ApplyCurvesNow();
+            };
+            Theme.ShowScaled(dialog, this);
+        }
+    }
+
+    private async Task ApplyCurvesNow()
+    {
+        if (fanControlStop != null)
+        {
+            pendingFanMode = 2;
+            fanControlStop.Cancel();
+            return;
+        }
+        await SelectFanMode(2);
+    }
+
+    private static string Prompt(IWin32Window owner, string title, string label)
+    {
+        using (Form form = Theme.NewWindow(title, 360, 150))
+        {
+            Place(form, new Caption(label, 10.5f), 16, 12, 328, 26);
+            var box = Place(form, new TextBox
+            {
+                MaxLength = 40, BackColor = Theme.Tile, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Segoe UI", 11f)
+            }, 16, 42, 328, 30);
+            var ok = Place(form, new Button { Text = "Save", DialogResult = DialogResult.OK }, 168, 96, 84, 36);
+            var cancel = Place(form, new Button { Text = "Cancel", DialogResult = DialogResult.Cancel }, 260, 96, 84, 36);
+            foreach (Button b in new[] { ok, cancel })
+            {
+                b.FlatStyle = FlatStyle.Flat;
+                b.BackColor = Theme.Tile;
+                b.FlatAppearance.BorderColor = b == ok ? Theme.Accent : Theme.Border;
+            }
+            form.AcceptButton = ok;
+            form.CancelButton = cancel;
+            return Theme.ShowScaled(form, owner) == DialogResult.OK && box.Text.Trim().Length > 0 ? box.Text.Trim() : null;
+        }
+    }
+}

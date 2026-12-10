@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -208,7 +208,7 @@ internal sealed partial class ControlPanel
                 try { using (Process.Start(new ProcessStartInfo("ms-settings:sound") { UseShellExecute = true })) { } }
                 catch (System.ComponentModel.Win32Exception ex) { status.Text = ex.Message; }
             };
-            dialog.ShowDialog(this);
+            Theme.ShowLegacy(dialog, this);
         }
     }
 }

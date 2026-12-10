@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -126,7 +126,7 @@ internal sealed partial class ControlPanel
                     }
                 }
             };
-            dialog.ShowDialog(this);
+            Theme.ShowLegacy(dialog, this);
         }
     }
 

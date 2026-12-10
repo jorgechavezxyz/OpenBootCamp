@@ -1,312 +1,381 @@
 using System;
 using System.Drawing;
-using System.IO;
+using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+// Preview of the Touch Bar strip. Keys can be dragged to reorder, items dropped onto a key,
+// and a right-click clears a key.
+internal sealed class TouchBarPreview : UiControl
+{
+    internal int[] Actions;
+    internal int DropTarget = -1;
+    internal event EventHandler LayoutChanged;
+    internal event Action<int, int> ItemDropped;
+    private Point down;
+    private int downSlot = -1;
+
+    internal TouchBarPreview(int[] actions)
+    {
+        Actions = actions;
+        AllowDrop = true;
+        AccessibleName = "Touch Bar layout preview";
+    }
+
+    private Rectangle Strip() { int inset = (int)S(10); return new Rectangle(inset, inset, Width - 2 * inset, Height - 2 * inset); }
+
+    internal int SlotAt(Point client)
+    {
+        Rectangle strip = Strip();
+        if (!strip.Contains(client)) return -1;
+        return TouchBarActions.TileAt((double)(client.X - strip.Left) / strip.Width, Actions.Length);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        int slot = SlotAt(e.Location);
+        if (e.Button == MouseButtons.Right && slot >= 0)
+        {
+            Actions[slot] = 0;
+            Changed();
+            return;
+        }
+        down = e.Location;
+        downSlot = e.Button == MouseButtons.Left && slot >= 0 && Actions[slot] != 0 ? slot : -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (downSlot < 0 || e.Button != MouseButtons.Left) return;
+        if (Math.Abs(e.X - down.X) + Math.Abs(e.Y - down.Y) < 6) return;
+        int slot = downSlot;
+        downSlot = -1;
+        DoDragDrop("slot:" + slot, DragDropEffects.Move);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); downSlot = -1; }
+
+    protected override void OnDragOver(DragEventArgs e)
+    {
+        base.OnDragOver(e);
+        string data = e.Data.GetData(typeof(string)) as string;
+        int slot = data == null ? -1 : SlotAt(PointToClient(new Point(e.X, e.Y)));
+        e.Effect = slot < 0 ? DragDropEffects.None : data.StartsWith("slot:") ? DragDropEffects.Move : DragDropEffects.Copy;
+        if (slot != DropTarget) { DropTarget = slot; Invalidate(); }
+    }
+
+    protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); DropTarget = -1; Invalidate(); }
+
+    protected override void OnDragDrop(DragEventArgs e)
+    {
+        base.OnDragDrop(e);
+        string data = e.Data.GetData(typeof(string)) as string;
+        int target = SlotAt(PointToClient(new Point(e.X, e.Y)));
+        DropTarget = -1;
+        if (data == null || target < 0) { Invalidate(); return; }
+        int value = Int32.Parse(data.Substring(5), CultureInfo.InvariantCulture);
+        if (data.StartsWith("slot:"))
+        {
+            if (value != target)
+            {
+                int moved = Actions[value];
+                if (value < target) Array.Copy(Actions, value + 1, Actions, value, target - value);
+                else Array.Copy(Actions, target, Actions, target + 1, value - target);
+                Actions[target] = moved;
+            }
+        }
+        else
+        {
+            Actions[target] = value;
+            if (ItemDropped != null) ItemDropped(value, target);
+        }
+        Changed();
+    }
+
+    private void Changed()
+    {
+        Invalidate();
+        if (LayoutChanged != null) LayoutChanged(this, EventArgs.Empty);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = Prepare(e);
+        float w = S(2.2f);
+        Theme.FillRound(g, Color.FromArgb(14, 14, 14), new RectangleF(1, 1, Width - 3, Height - 3), S(12));
+        Theme.DrawRound(g, Color.FromArgb(78, 78, 78), w, new RectangleF(w / 2 + 1, w / 2 + 1, Width - w - 3, Height - w - 3), S(12));
+        ControlPanel.DrawTouchBarKeys(g, Strip(), Actions, DropTarget, false);
+    }
+}
+
 internal sealed partial class ControlPanel
 {
-    private const int TouchBarSlots = 6;
-    private const int TouchBarLabelLimit = 18;
-    private readonly string[] touchBarLabels = { "Esc", "Volume down", "Mute", "Volume up", "Play / pause", "F1" };
-    private readonly int[] touchBarActions = { 1, 3, 2, 4, 5, 8 };
+    private const int TouchBarSlots = 8;
+    private const int LegacyTouchBarSlots = 6;
+    private static readonly int[] SystemPreset = { 1, 3, 2, 4, 6, 5, 7, 21 };
+    private static readonly int[] FunctionPreset = { 1, 8, 9, 10, 11, 12, 13, 14 };
+    // Items offered in the grid, in mockup order; the last tile opens the full function-key list.
+    private static readonly int[] AvailableItems = { 1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 23, 24, 8, 9, 12 };
+    private readonly int[] touchBarActions = (int[])SystemPreset.Clone();
     private TouchBarInput activeTouchBarInput;
     private bool touchBarLoaded;
     private bool touchBarTransferInProgress;
     private static readonly string TouchBarProfile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "T2 Control", "TouchBar.txt");
 
-    private void BuildTouchBar(TableLayoutPanel page)
+    private void ShowTouchBarCustomizer()
     {
-        var status = LabelFor(preview ? "Layout preview. Hardware access is disabled."
-            : "Check driver to see whether custom display output is available.", 10, Muted);
+        string loadError = null;
         if (!touchBarLoaded && !preview)
         {
             touchBarLoaded = true;
-            try
-            {
-                if (File.Exists(TouchBarProfile)) LoadTouchBarLayout(TouchBarProfile);
-            }
-            catch (InvalidDataException ex) { status.Text = ex.Message; }
-            catch (IOException ex) { status.Text = ex.Message; }
-            catch (UnauthorizedAccessException ex) { status.Text = ex.Message; }
+            try { if (File.Exists(TouchBarProfile)) LoadTouchBarLayout(TouchBarProfile); }
+            catch (Exception ex) { loadError = ex.Message; }
         }
 
-        var strip = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black, AccessibleName = "Touch Bar layout preview" };
-        strip.Paint += delegate(object sender, PaintEventArgs e) { DrawTouchBar(e.Graphics, strip.ClientRectangle, touchBarLabels); };
-        strip.Resize += delegate { strip.Invalidate(); };
-        AddRow(page, strip, 42);
-        AddRow(page, LabelFor("Drag tiles to reorder. Edit labels and actions below.", 10, Muted), 29);
-        var labelFields = new TextBox[TouchBarSlots];
-        var actionFields = new ComboBox[TouchBarSlots];
-
-        var fields = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 4, Margin = Padding.Empty };
-        for (int column = 0; column < 3; column++)
-            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / 3));
-        for (int i = 0; i < TouchBarSlots; i++)
+        using (Form dialog = Theme.NewWindow("T2 Control — Touch Bar Customization", 720, 646))
         {
-            int slot = i;
-            var field = new TextBox
+            const int M = 20, W = 680;
+            var layout = (int[])touchBarActions.Clone();
+            var custom = (int[])touchBarActions.Clone();
+            Place(dialog, new Header("", "Touch Bar Layout"), M, 18, 300, 32);
+            var tabs = Place(dialog, new Segmented("System", "F-Keys", "Custom"), M + W - 330, 14, 330, 40);
+            var preview_ = Place(dialog, new TouchBarPreview(layout), M, 66, W, 76);
+            Place(dialog, new Header("", "Available Items"), M, 160, W, 32);
+
+            var tiles = new Tile[AvailableItems.Length + 1];
+            for (int i = 0; i < tiles.Length; i++)
             {
-                Text = touchBarLabels[i], MaxLength = TouchBarLabelLimit, Dock = DockStyle.Fill,
-                BackColor = Surface, ForeColor = Color.WhiteSmoke, AccessibleName = "Button " + (i + 1) + " label"
+                int x = M + (i % 4) * (W + 10) / 4, y = 202 + (i / 4) * 84;
+                bool more = i == AvailableItems.Length;
+                int action = more ? -1 : AvailableItems[i];
+                string glyph = more ? "" : TouchBarActions.Glyphs[action] ?? "";
+                string caption = more ? "Function Keys…" : TouchBarActions.Captions[action];
+                tiles[i] = Place(dialog, new Tile(glyph, caption) { GlyphSize = 20 }, x, y, (W + 10) / 4 - 10, 76);
+            }
+            var hint = Place(dialog, new Caption("Click an item to add it, or drag it onto a key. Drag keys to reorder. Right-click a key to remove it.",
+                9.5f, Theme.Muted), M, 538, W, 22);
+            hint.TextAlign = ContentAlignment.MiddleCenter;
+            var status = Place(dialog, new Caption(loadError ?? (preview ? "Layout preview. Hardware access is disabled." : ""), 9.5f, Theme.Muted), M, 560, W, 22);
+            status.TextAlign = ContentAlignment.MiddleCenter;
+            var reset = Place(dialog, new FlatButton("", "Reset to Default"), M, 590, 190, 42);
+            var import = Place(dialog, new FlatButton("", "Import"), M + 200, 590, 120, 42);
+            var export = Place(dialog, new FlatButton("", "Export"), M + 330, 590, 120, 42);
+            var apply = Place(dialog, new FlatButton("", "Apply", true), M + W - 170, 590, 170, 42);
+            import.Enabled = export.Enabled = apply.Enabled = !preview;
+
+            bool switching = false;
+            Action<int[]> show = values =>
+            {
+                Array.Copy(values, layout, TouchBarSlots);
+                preview_.Invalidate();
             };
-            field.TextChanged += delegate
+            Action selectMatchingTab = delegate
             {
-                touchBarLabels[slot] = field.Text;
-                strip.Invalidate();
+                switching = true;
+                tabs.SelectedIndex = SameLayout(layout, SystemPreset) ? 0 : SameLayout(layout, FunctionPreset) ? 1 : 2;
+                switching = false;
             };
-            int row = 2 * (i / 3);
-            fields.Controls.Add(field, i % 3, row);
-            var binding = new ComboBox
+            tabs.SelectedChanged += delegate
             {
-                DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
-                AccessibleName = "Button " + (i + 1) + " action"
+                if (switching) return;
+                show(tabs.SelectedIndex == 0 ? SystemPreset : tabs.SelectedIndex == 1 ? FunctionPreset : custom);
             };
-            binding.Items.AddRange(TouchBarActions.Names);
-            binding.SelectedIndex = touchBarActions[slot];
-            binding.SelectedIndexChanged += delegate { touchBarActions[slot] = binding.SelectedIndex; };
-            fields.Controls.Add(binding, i % 3, row + 1);
-            labelFields[i] = field;
-            actionFields[i] = binding;
-        }
-        AddRow(page, fields, 120);
+            preview_.LayoutChanged += delegate
+            {
+                Array.Copy(layout, custom, TouchBarSlots);
+                selectMatchingTab();
+            };
+            selectMatchingTab();
 
-        Action refreshFields = delegate
-        {
-            for (int i = 0; i < TouchBarSlots; i++)
+            Action<int> add = action =>
             {
-                labelFields[i].Text = touchBarLabels[i];
-                actionFields[i].SelectedIndex = touchBarActions[i];
-            }
-            strip.Invalidate();
-        };
-        int dragged = -1;
-        strip.MouseDown += delegate(object sender, MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left)
-                dragged = TouchBarActions.TileAt((double)e.X / strip.Width, TouchBarSlots);
-        };
-        strip.MouseUp += delegate(object sender, MouseEventArgs e)
-        {
-            int from = dragged;
-            dragged = -1;
-            if (e.Button != MouseButtons.Left || !strip.ClientRectangle.Contains(e.Location))
-                return;
-            int to = TouchBarActions.TileAt((double)e.X / strip.Width, TouchBarSlots);
-            if (from < 0 || to < 0)
-                return;
-            if (from != to)
-            {
-                MoveTile(touchBarLabels, from, to);
-                MoveTile(touchBarActions, from, to);
-                refreshFields();
-                status.Text = "Tile moved to position " + (to + 1) + ".";
-            }
-            else if (!String.IsNullOrWhiteSpace(touchBarLabels[to]))
-                status.Text = touchBarLabels[to] + " → " + TouchBarActions.Names[touchBarActions[to]];
-        };
-
-        var profileActions = ButtonRow();
-        var save = Action("Save layout", true);
-        var detect = Action("Check driver");
-        var displayActions = ButtonRow();
-        var show = Action("Show on Touch Bar");
-        var clear = Action("Clear display");
-        var brightnessActions = ButtonRow();
-        var brighten = Action("Full brightness");
-        var dim = Action("Dim Touch Bar");
-        brightnessActions.Controls.Add(brighten);
-        brightnessActions.Controls.Add(dim);
-        profileActions.Controls.Add(save);
-        var load = Action("Import layout");
-        var export = Action("Export layout");
-        profileActions.Controls.Add(load);
-        profileActions.Controls.Add(export);
-        displayActions.Controls.Add(detect);
-        displayActions.Controls.Add(show);
-        displayActions.Controls.Add(clear);
-        foreach (Button button in new[] { save, load, export, detect, show, clear, brighten, dim })
-        {
-            button.Padding = new Padding(2, 0, 2, 0);
-            button.Margin = new Padding(0, 0, 5, 4);
-        }
-        AddRow(page, profileActions, 43);
-        AddRow(page, displayActions, 43);
-        AddRow(page, brightnessActions, 43);
-        AddRow(page, status, 45);
-        save.Enabled = load.Enabled = export.Enabled = detect.Enabled = !preview;
-        brighten.Enabled = dim.Enabled = !preview;
-        string path = null;
-        show.Enabled = clear.Enabled = false;
-
-        save.Click += delegate
-        {
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(TouchBarProfile));
-                SaveTouchBarLayout(TouchBarProfile);
-                status.Text = "Layout saved.";
-            }
-            catch (Exception ex) { status.Text = ex.Message; }
-        };
-        load.Click += delegate
-        {
-            using (var picker = new OpenFileDialog { Filter = "Touch Bar layout|*.txt", CheckFileExists = true })
-                if (picker.ShowDialog(this) == DialogResult.OK)
-                    try
-                    {
-                        LoadTouchBarLayout(picker.FileName);
-                        refreshFields();
-                        status.Text = "Layout imported. Select Save layout to keep it as your default.";
-                    }
-                    catch (Exception ex) { status.Text = ex.Message; }
-        };
-        export.Click += delegate
-        {
-            using (var picker = new SaveFileDialog { Filter = "Touch Bar layout|*.txt", FileName = "Touch Bar layout.txt" })
-                if (picker.ShowDialog(this) == DialogResult.OK)
-                    try
-                    {
-                        SaveTouchBarLayout(picker.FileName);
-                        status.Text = "Layout exported.";
-                    }
-                    catch (Exception ex) { status.Text = ex.Message; }
-        };
-        Action checkDriver = delegate
-        {
-            path = null;
-            try
-            {
-                path = TouchBarDisplay.Find();
-                status.Text = path == null ? "Custom display driver unavailable. You can still edit layouts and adjust brightness."
-                    : "DFR display interface found. Custom output is ready to test.";
-            }
-            catch (Exception ex) { status.Text = ex.Message; }
-            show.Enabled = clear.Enabled = path != null;
-        };
-        detect.Click += delegate { checkDriver(); };
-        Func<bool, Task> transfer = async erase =>
-        {
-            touchBarTransferInProgress = true;
-            StopTouchBarInput();
-            detect.Enabled = show.Enabled = clear.Enabled = false;
-            var labels = (string[])touchBarLabels.Clone();
-            var actions = (int[])touchBarActions.Clone();
-            string target = path;
-            try
-            {
-                await Task.Run(delegate
+                int slot = Array.IndexOf(layout, 0);
+                if (slot < 0)
                 {
-                    byte[] frame = null;
-                    if (!erase)
-                        using (var bitmap = new Bitmap(TouchBarDisplay.Width, TouchBarDisplay.Height))
-                        {
-                            using (Graphics graphics = Graphics.FromImage(bitmap))
-                                DrawTouchBar(graphics, new Rectangle(0, 0, bitmap.Width, bitmap.Height), labels);
-                            frame = TouchBarDisplay.Encode(bitmap);
-                        }
-                    TouchBarDisplay.Send(target, frame);
-                });
-                if (!status.IsDisposed)
-                    status.Text = erase ? "Display cleared." : StartTouchBarInput(labels, actions);
-            }
-            catch (Exception ex)
-            {
-                path = null;
-                if (!status.IsDisposed)
-                    status.Text = ex.Message + " Check the driver again.";
-            }
-            finally
-            {
-                touchBarTransferInProgress = false;
-                if (!status.IsDisposed)
-                {
-                    detect.Enabled = true;
-                    show.Enabled = clear.Enabled = path != null;
+                    status.Text = "The Touch Bar is full. Drag the item onto a key to replace it, or right-click a key to clear it.";
+                    return;
                 }
-            }
-        };
-        show.Click += async delegate { await transfer(false); };
-        clear.Click += async delegate { await transfer(true); };
+                layout[slot] = action;
+                Array.Copy(layout, custom, TouchBarSlots);
+                preview_.Invalidate();
+                selectMatchingTab();
+                status.Text = TouchBarActions.Names[action] + " added to key " + (slot + 1) + ".";
+            };
 
-        Func<TouchBarBacklightMode, Task> setBrightness = async mode =>
-        {
-            brighten.Enabled = dim.Enabled = false;
-            try
+            var functionMenu = new ContextMenuStrip { BackColor = Theme.Tile, ForeColor = Theme.Text, ShowImageMargin = false };
+            for (int f = 8; f <= 19; f++)
             {
-                await Task.Run(delegate
+                int action = f;
+                functionMenu.Items.Add(TouchBarActions.Names[f], null, delegate { add(action); });
+            }
+            dialog.Disposed += delegate { functionMenu.Dispose(); };
+
+            for (int i = 0; i < tiles.Length; i++)
+            {
+                Tile tile = tiles[i];
+                int action = i == AvailableItems.Length ? -1 : AvailableItems[i];
+                Point down = Point.Empty;
+                bool dragged = false;
+                tile.MouseDown += delegate(object s, MouseEventArgs e) { down = e.Location; dragged = false; };
+                tile.MouseMove += delegate(object s, MouseEventArgs e)
                 {
-                    using (var backlight = TouchBarBacklight.Open())
-                        backlight.SetMode(mode);
-                });
-                if (!status.IsDisposed)
-                    status.Text = mode == TouchBarBacklightMode.Full ? "Full brightness applied." : "Dim brightness applied.";
+                    if (action < 0 || e.Button != MouseButtons.Left || dragged) return;
+                    if (Math.Abs(e.X - down.X) + Math.Abs(e.Y - down.Y) < 6) return;
+                    dragged = true;
+                    tile.DoDragDrop("item:" + action, DragDropEffects.Copy);
+                };
+                tile.MouseUp += delegate(object s, MouseEventArgs e)
+                {
+                    if (e.Button != MouseButtons.Left || dragged || !tile.ClientRectangle.Contains(e.Location)) return;
+                    if (action < 0) functionMenu.Show(tile, new Point(0, tile.Height));
+                    else add(action);
+                };
             }
-            catch (Exception ex)
+            preview_.ItemDropped += (action, slot) => { status.Text = TouchBarActions.Names[action] + " placed on key " + (slot + 1) + "."; };
+
+            reset.Click += delegate
             {
-                if (!status.IsDisposed)
+                show(SystemPreset);
+                Array.Copy(SystemPreset, custom, TouchBarSlots);
+                selectMatchingTab();
+                status.Text = "Default layout restored. Apply to use it.";
+            };
+            import.Click += delegate
+            {
+                using (var picker = new OpenFileDialog { Filter = "Touch Bar layout|*.txt", CheckFileExists = true })
+                    if (picker.ShowDialog(dialog) == DialogResult.OK)
+                        try
+                        {
+                            show(ReadTouchBarLayout(picker.FileName));
+                            Array.Copy(layout, custom, TouchBarSlots);
+                            selectMatchingTab();
+                            status.Text = "Layout imported. Apply to use it.";
+                        }
+                        catch (Exception ex) { status.Text = ex.Message; }
+            };
+            export.Click += delegate
+            {
+                using (var picker = new SaveFileDialog { Filter = "Touch Bar layout|*.txt", FileName = "Touch Bar layout.txt" })
+                    if (picker.ShowDialog(dialog) == DialogResult.OK)
+                        try
+                        {
+                            SaveTouchBarLayout(picker.FileName, layout);
+                            status.Text = "Layout exported.";
+                        }
+                        catch (Exception ex) { status.Text = ex.Message; }
+            };
+            apply.Click += async delegate
+            {
+                Array.Copy(layout, touchBarActions, TouchBarSlots);
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(TouchBarProfile));
+                    SaveTouchBarLayout(TouchBarProfile, touchBarActions);
+                }
+                catch (Exception ex)
+                {
                     status.Text = ex.Message;
-            }
-            finally
-            {
+                    return;
+                }
+                apply.Enabled = false;
+                status.Text = "Layout saved. Sending to the Touch Bar…";
+                string result = await SendTouchBarLayout();
                 if (!status.IsDisposed)
-                    brighten.Enabled = dim.Enabled = true;
-            }
-        };
-        brighten.Click += async delegate { await setBrightness(TouchBarBacklightMode.Full); };
-        dim.Click += async delegate { await setBrightness(TouchBarBacklightMode.Dim); };
-        if (!preview)
-            checkDriver();
+                {
+                    status.Text = result;
+                    apply.Enabled = true;
+                }
+            };
+            Theme.ShowScaled(dialog, this);
+        }
     }
 
-    private static void MoveTile<T>(T[] values, int from, int to)
+    private static bool SameLayout(int[] a, int[] b)
     {
-        T moved = values[from];
-        if (from < to)
-            Array.Copy(values, from + 1, values, from, to - from);
-        else
-            Array.Copy(values, to, values, to + 1, from - to);
-        values[to] = moved;
+        for (int i = 0; i < a.Length; i++)
+            if (a[i] != b[i]) return false;
+        return true;
     }
 
-    private void LoadTouchBarLayout(string path)
+    private async Task<string> SendTouchBarLayout()
+    {
+        if (touchBarTransferInProgress)
+            return "A transfer is already running.";
+        string target;
+        try { target = TouchBarDisplay.Find(); }
+        catch (Exception ex) { return "Layout saved. " + ex.Message; }
+        if (target == null)
+            return "Layout saved. The custom display driver is unavailable, so the Touch Bar was not updated.";
+
+        touchBarTransferInProgress = true;
+        StopTouchBarInput();
+        var actions = (int[])touchBarActions.Clone();
+        try
+        {
+            await Task.Run(delegate
+            {
+                using (var bitmap = new Bitmap(TouchBarDisplay.Width, TouchBarDisplay.Height))
+                {
+                    using (Graphics graphics = Graphics.FromImage(bitmap))
+                    {
+                        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                        graphics.Clear(Color.Black);
+                        DrawTouchBarKeys(graphics, new Rectangle(0, 0, bitmap.Width, bitmap.Height), actions, -1, true);
+                    }
+                    TouchBarDisplay.Send(target, TouchBarDisplay.Encode(bitmap));
+                }
+            });
+            return StartTouchBarInput(actions);
+        }
+        catch (Exception ex) { return ex.Message + " Check the Touch Bar driver."; }
+        finally { touchBarTransferInProgress = false; }
+    }
+
+    private int[] ReadTouchBarLayout(string path)
     {
         if (new FileInfo(path).Length > 4096)
             throw new InvalidDataException("The Touch Bar layout file is too large.");
         string[] lines = File.ReadAllLines(path);
-        if (lines.Length != TouchBarSlots && lines.Length != TouchBarSlots * 2)
-            throw new InvalidDataException("Expected six labels with optional action bindings.");
-
         var actions = new int[TouchBarSlots];
-        for (int i = 0; i < TouchBarSlots; i++)
+        if (lines.Length == LegacyTouchBarSlots)
         {
-            if (lines.Length == TouchBarSlots)
+            // Older layouts listed six action names only.
+            for (int i = 0; i < lines.Length; i++)
                 actions[i] = Math.Max(0, Array.FindIndex(TouchBarActions.Names,
                     name => String.Equals(name, lines[i], StringComparison.OrdinalIgnoreCase)));
-            else if (!Int32.TryParse(lines[TouchBarSlots + i], NumberStyles.None, CultureInfo.InvariantCulture, out actions[i])
+            return actions;
+        }
+        int count = lines.Length / 2;
+        if (lines.Length % 2 != 0 || count < 1 || count > TouchBarSlots)
+            throw new InvalidDataException("Expected up to eight labels followed by their action numbers.");
+        for (int i = 0; i < count; i++)
+            if (!Int32.TryParse(lines[count + i], NumberStyles.None, CultureInfo.InvariantCulture, out actions[i])
                 || actions[i] < 0 || actions[i] >= TouchBarActions.Names.Length)
                 throw new InvalidDataException("The layout contains an unknown action.");
-        }
-
-        for (int i = 0; i < TouchBarSlots; i++)
-        {
-            touchBarLabels[i] = lines[i].Substring(0, Math.Min(lines[i].Length, TouchBarLabelLimit));
-            touchBarActions[i] = actions[i];
-        }
+        return actions;
     }
 
-    private void SaveTouchBarLayout(string path)
+    private void LoadTouchBarLayout(string path)
+    {
+        Array.Copy(ReadTouchBarLayout(path), touchBarActions, TouchBarSlots);
+    }
+
+    private static void SaveTouchBarLayout(string path, int[] actions)
     {
         string staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             var lines = new string[TouchBarSlots * 2];
             for (int i = 0; i < TouchBarSlots; i++)
-                lines[i] = touchBarLabels[i].Replace("\r", "").Replace("\n", "");
-            for (int i = 0; i < TouchBarSlots; i++)
-                lines[i + TouchBarSlots] = touchBarActions[i].ToString(CultureInfo.InvariantCulture);
+            {
+                lines[i] = TouchBarActions.Names[actions[i]];
+                lines[i + TouchBarSlots] = actions[i].ToString(CultureInfo.InvariantCulture);
+            }
             File.WriteAllLines(staging, lines);
             if (File.Exists(path))
                 File.Replace(staging, path, null);
@@ -316,7 +385,7 @@ internal sealed partial class ControlPanel
         finally { File.Delete(staging); }
     }
 
-    private string StartTouchBarInput(string[] labels, int[] actions)
+    private string StartTouchBarInput(int[] actions)
     {
         TouchBarInput opened = null;
         try
@@ -329,20 +398,19 @@ internal sealed partial class ControlPanel
                     {
                         if (activeTouchBarInput != opened || opened == null)
                             return;
-
-                        int slot = TouchBarActions.TileAt(position, labels.Length);
-                        if (slot >= 0 && !String.IsNullOrWhiteSpace(labels[slot]))
+                        int slot = TouchBarActions.TileAt(position, actions.Length);
+                        if (slot >= 0)
                             TouchBarActions.Press(actions[slot]);
                     });
                 }
                 catch (InvalidOperationException) { }
             });
             activeTouchBarInput = opened;
-            return "Layout sent. Touch input enabled.";
+            return "Layout applied. Touch input enabled.";
         }
         catch (Exception ex)
         {
-            return "Layout sent. " + ex.Message;
+            return "Layout shown on the Touch Bar. " + ex.Message;
         }
     }
 
@@ -354,26 +422,38 @@ internal sealed partial class ControlPanel
             input.Dispose();
     }
 
-    private static void DrawTouchBar(Graphics graphics, Rectangle bounds, string[] labels)
+    // Draws the keys for both the on-screen preview and the frame sent to the Touch Bar.
+    internal static void DrawTouchBarKeys(Graphics g, Rectangle bounds, int[] actions, int highlight, bool hardware)
     {
-        if (bounds.Width < TouchBarSlots * 6 || bounds.Height < 10)
+        if (bounds.Width < actions.Length * 6 || bounds.Height < 10)
             return;
-
-        graphics.Clear(Color.Black);
-        using (var tile = new SolidBrush(Color.FromArgb(48, 43, 40)))
-        using (var font = new Font("Segoe UI", bounds.Width > 1000 ? 25 : 8, FontStyle.Bold))
+        // Preview sizes follow the screen DPI; the hardware frame is always 2170 x 60.
+        float k = hardware ? 1 : Theme.Scale;
+        float gap = hardware ? 10 : 6 * k, radius = hardware ? 10 : 6 * k;
+        float glyphSize = bounds.Height * (hardware ? 0.55f : 0.42f);
+        using (var font = new Font("Segoe UI Semibold", bounds.Height * (hardware ? 0.36f : 0.26f), GraphicsUnit.Pixel))
         {
-            for (int i = 0; i < labels.Length; i++)
+            for (int i = 0; i < actions.Length; i++)
             {
-                if (String.IsNullOrWhiteSpace(labels[i]))
+                float left = bounds.Left + (float)i * bounds.Width / actions.Length;
+                float right = bounds.Left + (float)(i + 1) * bounds.Width / actions.Length;
+                var key = new RectangleF(left + gap / 2, bounds.Top + (hardware ? 4 : 2 * k), right - left - gap, bounds.Height - (hardware ? 8 : 4 * k));
+                int action = actions[i];
+                if (i == highlight)
+                    Theme.DrawRound(g, Theme.Accent, 2 * k, key, radius);
+                if (action <= 0)
+                {
+                    if (!hardware)
+                        Theme.DrawRound(g, Color.FromArgb(48, 48, 48), k, key, radius);
                     continue;
-
-                int left = bounds.Left + i * bounds.Width / labels.Length;
-                int right = bounds.Left + (i + 1) * bounds.Width / labels.Length;
-                var key = new Rectangle(left + 3, bounds.Top + 4, right - left - 6, bounds.Height - 8);
-                graphics.FillRectangle(tile, key);
-                TextRenderer.DrawText(graphics, labels[i], font, key, Color.WhiteSmoke,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                }
+                Theme.FillRound(g, i == highlight ? Theme.TileHover : Color.FromArgb(52, 52, 52), key, radius);
+                string glyph = TouchBarActions.Glyphs[action];
+                if (glyph != null)
+                    Theme.Glyph(g, glyph, glyphSize, Color.White, key, false);
+                else
+                    TextRenderer.DrawText(g, TouchBarActions.Captions[action], font, Rectangle.Round(key), Color.White,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             }
         }
     }
