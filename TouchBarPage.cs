@@ -329,7 +329,7 @@ internal sealed partial class ControlPanel
             Place(dialog, new Caption("Applies to", 10.5f, Theme.Muted), M, 62, 84, 34);
             var programs = Place(dialog, Dark.Combo("All programs"), M + 86, 64, 250, 30);
             var removeProgram = Place(dialog, new FlatButton("", "Remove"), M + 346, 60, 112, 38);
-            var layers = Place(dialog, new Segmented("Standard", "While Fn held"), M + W - 330, 60, 330, 38);
+            var layers = Place(dialog, new Segmented("Standard", "While Fn held"), M + W - 250, 60, 250, 38);
             var preview_ = Place(dialog, new TouchBarPreview(edit.Main), M, 108, W, 80);
             var keyInfo = Place(dialog, new Caption("", 9.5f, Theme.Muted), M, 192, W, 22);
             Place(dialog, new Header("", "Available Items"), M, 218, W, 30);

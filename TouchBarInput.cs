@@ -151,7 +151,7 @@ internal static class TouchBarActions
         "", "", null, null, null, null, null, null, null, null, null, null, null, null,
         "", "", "", "", "",
         "", "", "", "", "", "",
-        "", "", "", "", "", null };
+        "", "\uE823", "", "", "", null };
 
     private const ushort Win = 0x5B, Shift = 0x10;
     private static readonly Dictionary<int, ushort[]> Combos = new Dictionary<int, ushort[]>
