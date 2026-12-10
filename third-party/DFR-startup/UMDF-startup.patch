@@ -1,0 +1,246 @@
+--- a/src/DFRDisplayKm/Device.c
++++ b/src/DFRDisplayKm/Device.c
+@@ -1,5 +1,26 @@
+ #include <Driver.h>
++#ifndef USBD_CLIENT_CONTRACT_VERSION_602
++#define USBD_CLIENT_CONTRACT_VERSION_602 0x602
++#endif
+ #include "Device.tmh"
++
++static void DfrStartupEvent(const char *stage, NTSTATUS status)
++{
++    HANDLE log = RegisterEventSourceA(NULL, "T2ControlDFR");
++    if (!log)
++        return;
++
++    char code[] = "NTSTATUS 0x00000000";
++    const char digits[] = "0123456789ABCDEF";
++    for (unsigned int i = 0; i < 8; ++i)
++        code[11 + i] = digits[((ULONG)status >> (28 - 4 * i)) & 15];
++
++    const char *messages[] = { stage, code };
++    ReportEventA(log, NT_SUCCESS(status) ? EVENTLOG_INFORMATION_TYPE : EVENTLOG_WARNING_TYPE,
++                 0, 100, NULL, 2, 0, messages, NULL);
++    DeregisterEventSource(log);
++}
++
+ 
+ #ifdef ALLOC_PRAGMA
+ #pragma alloc_text (PAGE, DFRDisplayKmCreateDevice)
+@@ -33,6 +54,7 @@
+ 	// UMDF obtains the custom DeviceType from the INF's hardware AddReg.
+     status = WdfDeviceCreate(&DeviceInit, &deviceAttributes, &device);
+ 
++    DfrStartupEvent("WdfDeviceCreate", status);
+     if (NT_SUCCESS(status)) {
+         //
+         // Get a pointer to the device context structure that we just associated
+@@ -61,11 +83,13 @@
+             NULL // ReferenceString
+             );
+ 
+-        if (NT_SUCCESS(status)) {
++        DfrStartupEvent("WdfDeviceCreate", status);
++    if (NT_SUCCESS(status)) {
+             //
+             // Initialize the I/O Package and any Queues
+             //
+             status = DFRDisplayKmQueueInitialize(device);
++            DfrStartupEvent("Configure sequential queue", status);
+         }
+         if (!NT_SUCCESS(status)) {
+             return status;
+@@ -75,10 +99,8 @@
+ 		// Create a DOS alias for the keyboard driver
+ 		//
+ 		DECLARE_CONST_UNICODE_STRING(DfrDosDeviceName, DOS_DEVICE_NAME);
+-		status = WdfDeviceCreateSymbolicLink(
+-			device,
+-			&DfrDosDeviceName
+-		);
++		NTSTATUS aliasStatus = WdfDeviceCreateSymbolicLink(device, &DfrDosDeviceName);
++        DfrStartupEvent("Optional AppleDFR Fn alias", aliasStatus);
+     }
+ 
+     return status;
+@@ -93,6 +115,7 @@
+ {
+     NTSTATUS status;
+     PDEVICE_CONTEXT pDeviceContext;
++    const char *stage = "Open UMDF USB target";
+     WDF_USB_DEVICE_CREATE_CONFIG createParams;
+     WDF_USB_DEVICE_SELECT_CONFIG_PARAMS configParams;
+ 	UCHAR index, numberConfiguredPipes;
+@@ -123,11 +146,8 @@
+     if (pDeviceContext->UsbDevice == NULL) {
+ 
+         //
+-        // NativeUSB handles the client contract in UMDF; pass zero here.
+-        //
+-        WDF_USB_DEVICE_CREATE_CONFIG_INIT(&createParams,
+-                                         0
+-                                         );
++        // WDF USB targets require the documented Windows USB client contract.
++        WDF_USB_DEVICE_CREATE_CONFIG_INIT(&createParams, USBD_CLIENT_CONTRACT_VERSION_602);
+ 
+         status = WdfUsbTargetDeviceCreateWithParameters(Device,
+                                                     &createParams,
+@@ -145,7 +165,8 @@
+     //
+     // Select the first interface
+ 	//
+-	WDF_USB_DEVICE_SELECT_CONFIG_PARAMS_INIT_SINGLE_INTERFACE(&configParams);
++	stage = "Configure USB display interface";
++    WDF_USB_DEVICE_SELECT_CONFIG_PARAMS_INIT_SINGLE_INTERFACE(&configParams);
+     status = WdfUsbTargetDeviceSelectConfig(pDeviceContext->UsbDevice,
+ 		WDF_NO_OBJECT_ATTRIBUTES,
+ 		&configParams
+@@ -198,7 +219,8 @@
+ 	//
+ 	// Validate pipe
+ 	//
+-	if (!pDeviceContext->BulkPipeIn || !pDeviceContext->BulkPipeOut) {
++	stage = "Enumerate display bulk endpoints";
++    if (!pDeviceContext->BulkPipeIn || !pDeviceContext->BulkPipeOut) {
+ 		status = STATUS_INVALID_DEVICE_STATE;
+ 		TraceEvents(
+ 			TRACE_LEVEL_ERROR, TRACE_DEVICE,
+@@ -211,6 +233,7 @@
+ 
+ exit:
+     TraceEvents(TRACE_LEVEL_INFORMATION, TRACE_DRIVER, "%!FUNC! Exit");
++    DfrStartupEvent(stage, status);
+     return status;
+ }
+ 
+@@ -225,7 +248,7 @@
+ 	DFR_INFORMATION DfrInformation;	
+ 	ULONG PipeBytesTransferrred = 0;
+ 	ULONG RetryCount = 0;
+-	WDF_REQUEST_SEND_OPTIONS ResetOptions;
++	const char *stage = "Send GINF";
+ 
+ 	PDEVICE_CONTEXT pDeviceContext;
+ 
+@@ -238,40 +261,6 @@
+ 	pDeviceContext = DeviceGetContext(Device);
+ 	pDeviceContext->DeviceReady = FALSE;
+ 	pDeviceContext->DeviceScreenCleared = FALSE;
+-	WDF_REQUEST_SEND_OPTIONS_INIT(&ResetOptions, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+-	WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&ResetOptions, WDF_REL_TIMEOUT_IN_MS(1000));
+-
+-	// Reset all USB pipes.
+-	Status = WdfUsbTargetPipeResetSynchronously(
+-		pDeviceContext->BulkPipeOut,
+-		NULL,
+-		&ResetOptions
+-	);
+-
+-	if (!NT_SUCCESS(Status)) {
+-		TraceEvents(
+-			TRACE_LEVEL_ERROR, TRACE_DRIVER,
+-			"%!FUNC! WdfUsbTargetPipeResetSynchronously with %!STATUS!",
+-			Status
+-		);
+-		goto exit;
+-	}
+-
+-	Status = WdfUsbTargetPipeResetSynchronously(
+-		pDeviceContext->BulkPipeIn,
+-		NULL,
+-		&ResetOptions
+-	);
+-
+-	if (!NT_SUCCESS(Status)) {
+-		TraceEvents(
+-			TRACE_LEVEL_ERROR, TRACE_DRIVER,
+-			"%!FUNC! WdfUsbTargetPipeResetSynchronously with %!STATUS!",
+-			Status
+-		);
+-		goto exit;
+-	}
+-
+ 	// Request iBridge Display info and validate
+ 	Status = DFRDisplaySendGenericRequestAndForget(
+ 		pDeviceContext,
+@@ -288,6 +277,7 @@
+ 	}
+ 
+ get_info:
++    stage = "Read GINF";
+ 	RtlZeroMemory(&DfrInformation, sizeof(DfrInformation));
+ 	PipeBytesTransferrred = 0;
+ 
+@@ -327,7 +317,8 @@
+ 		}
+ 	}
+ 
+-	if (!DfrValidateInformation(&DfrInformation, PipeBytesTransferrred)) {
++	stage = "Validate GINF";
++    if (!DfrValidateInformation(&DfrInformation, PipeBytesTransferrred)) {
+ 		TraceEvents(
+ 			TRACE_LEVEL_ERROR, TRACE_DRIVER,
+ 			"%!FUNC! Display GINF returned invalid message"
+@@ -341,6 +332,7 @@
+ 	pDeviceContext->FrameBufferPixelFormat = DfrInformation.PixelFormat;
+ 
+ 	// Notify iBridge Display that host is ready
++    stage = "Send REDY";
+ 	Status = DFRDisplaySendGenericRequestAndForget(
+ 		pDeviceContext,
+ 		DFR_HOST_READY_KEY
+@@ -355,37 +347,17 @@
+ 		goto exit;
+ 	}
+ 
+-	// This command is intended to clear the display
+-	// But I found that it doesn't quite work
+-	// Sent anyway as macOS did so
+-	Status = DFRDisplaySendGenericRequestAndForget(
+-		pDeviceContext,
+-		DFR_CLEAR_SCREEN_KEY
+-	);
+-
+-	if (!NT_SUCCESS(Status)) {
+-		TraceEvents(
+-			TRACE_LEVEL_ERROR, TRACE_DRIVER,
+-			"%!FUNC! DFRDisplaySendGenericRequestAndForget with %!STATUS!",
+-			Status
+-		);
+-		goto exit;
+-	}
+-
+-	// The iBridge Display is now ready to receive FrameBuffer updates.
+-	pDeviceContext->DeviceReady = TRUE;
+-
+-	// Clear the FrameBuffer if necessary
+-	if (!pDeviceContext->DeviceScreenCleared) {
+-		Status = DFRDisplayClear(Device);
+-		pDeviceContext->DeviceScreenCleared = NT_SUCCESS(Status);
+-	}
++	// Let the application submit the first frame. A clear-frame acknowledgement
++    // is not a prerequisite for starting the device.
++    pDeviceContext->DeviceReady = TRUE;
++    stage = "Display ready";
+ 
+ exit:
+ 	if (!NT_SUCCESS(Status)) {
+ 		pDeviceContext->DeviceReady = FALSE;
+ 	}
+-	return Status;
++	DfrStartupEvent(stage, Status);
++    return Status;
+ }
+ 
+ NTSTATUS
+--- a/src/DFRDisplayKm/DFRDisplayUmdf.inf
++++ b/src/DFRDisplayKm/DFRDisplayUmdf.inf
+@@ -5,7 +5,7 @@
+ ClassGuid={88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+ Provider=%ManufacturerName%
+ CatalogFile=DFRDisplayUmdf.cat
+-DriverVer=11/28/2026,2.0.0.0
++DriverVer=12/10/2026,2.0.0.2
+ PnpLockdown=1
+ 
+ [DestinationDirs]

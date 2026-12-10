@@ -1,0 +1,76 @@
+--- a/AppleT2Smc.p
++++ b/AppleT2Smc.p
+@@ -18,7 +18,7 @@
+ //  This module maps that window and performs the SMC request/response
+ //  handshake in kernel mode, exposing only SMC read / get-key / write
+ //  operations - never raw physical memory access. Writes are further
+-//  restricted to fan-control keys so the module can't be used to poke
++//  restricted to fan-control keys and a bounded charge-limit operation so the module cannot poke
+ //  arbitrary SMC state.
+ //
+ //  Register layout, access widths and protocol mirror the Linux T2 applesmc
+@@ -211,11 +211,9 @@
+     return false;
+ }
+ 
+-NTSTATUS:smc_write_op(key, len, data[SMC_MAX_DATA]) {
++NTSTATUS:smc_write_transaction(key, len, data[SMC_MAX_DATA]) {
+     if (len < 0 || len > SMC_MAX_DATA)
+         return STATUS_INVALID_PARAMETER;
+-    if (!is_allowed_write(key))
+-        return STATUS_ACCESS_DENIED;
+ 
+     smc_clear_status();
+     virtual_write_dword(g_smc_va + SMC_KEY_NAME, key);
+@@ -288,7 +286,50 @@
+     for (new i = 0; i < SMC_MAX_DATA; i++)
+         data[i] = in[2 + i];
+ 
+-    return smc_write_op(key, len, data);
++    if (!is_allowed_write(key))
++        return STATUS_ACCESS_DENIED;
++
++    return smc_write_transaction(key, len, data);
++}
++
++/// Set Intel battery charge limit. This operation only addresses BCLM.
++/// @param in [0] = expected current limit; [1] = new limit (50-100).
++/// @param out [0] = firmware readback on success.
++DEFINE_IOCTL_SIZED(ioctl_set_battery_limit, 2, 1) {
++    if (g_smc_va == NULL)
++        return STATUS_DEVICE_NOT_READY;
++
++    new expected = in[0], requested = in[1];
++    if (expected < 50 || expected > 100 || requested < 50 || requested > 100)
++        return STATUS_INVALID_PARAMETER;
++
++    new key = 0x4D4C4342; // BCLM, little-endian
++    new data[SMC_MAX_DATA];
++    new NTSTATUS:st = smc_read_op(SMC_GET_TYPE_CMD, key, 6, data);
++    if (!NT_SUCCESS(st))
++        return st;
++    if (data[0] != 1 || data[1] != 'u' || data[2] != 'i' || data[3] != '8' || data[4] != ' ')
++        return STATUS_NOT_SUPPORTED;
++
++    st = smc_read_op(SMC_READ_CMD, key, 1, data);
++    if (!NT_SUCCESS(st))
++        return st;
++    if (data[0] != expected)
++        return STATUS_INVALID_PARAMETER;
++    if (expected != requested) {
++        data[0] = requested;
++        st = smc_write_transaction(key, 1, data);
++        if (!NT_SUCCESS(st))
++            return st;
++        st = smc_read_op(SMC_READ_CMD, key, 1, data);
++        if (!NT_SUCCESS(st))
++            return st;
++        if (data[0] != requested)
++            return STATUS_UNSUCCESSFUL;
++    }
++
++    out[0] = data[0];
++    return STATUS_SUCCESS;
+ }
+ 
+ NTSTATUS:smc_reject() {

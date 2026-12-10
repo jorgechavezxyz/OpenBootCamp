@@ -1,0 +1,32 @@
+[Version]
+Signature="$Windows NT$"
+Class=USBDevice
+ClassGuid={88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider=%Provider%
+CatalogFile=T2DFRWinUsb.cat
+DriverVer=12/10/2026,2.0.0.3
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Devices,NTamd64.10.0
+
+[Devices.NTamd64.10.0]
+%Display%=Install,USB\VID_05AC&PID_8302&MI_01
+
+[Install]
+Include=winusb.inf
+Needs=WINUSB.NT
+
+[Install.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+
+[Install.HW]
+AddReg=DisplayGuid
+
+[DisplayGuid]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{4ec052cd-82a3-441b-b953-80c89aaf43c0}"
+
+[Strings]
+Provider="T2 Control"
+Display="Apple Touch Bar Display (WinUSB)"
