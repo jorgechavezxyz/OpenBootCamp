@@ -1,12 +1,18 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Management;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 using HidSharp;
 using HidSharp.Reports;
 using HidSharp.Reports.Input;
 
+// Reads the Touch Bar digitizer and reports the first finger continuously:
+// touched(true, x) while a finger is down (x from 0 at the left edge to 1 at the right), touched(false, NaN) on lift.
 internal sealed class TouchBarInput : IDisposable
 {
     // Digitizer report layout adapted from DFRContentHost.
@@ -18,15 +24,15 @@ internal sealed class TouchBarInput : IDisposable
     private readonly HidDeviceInputReceiver receiver;
     private readonly DeviceItemInputParser parser;
     private readonly byte[] reportBuffer;
-    private readonly Action<double> tapped;
+    private readonly Action<bool, double> touched;
     private volatile bool disposed;
-    private bool armed = true;
+    private bool down;
 
     private TouchBarInput(HidStream stream, ReportDescriptor descriptor, DeviceItem collection,
-        int reportSize, Action<double> tapped)
+        int reportSize, Action<bool, double> touched)
     {
         this.stream = stream;
-        this.tapped = tapped;
+        this.touched = touched;
         reportBuffer = new byte[reportSize];
         parser = collection.CreateDeviceItemInputParser();
         receiver = descriptor.CreateHidDeviceInputReceiver();
@@ -34,7 +40,7 @@ internal sealed class TouchBarInput : IDisposable
         receiver.Start(stream);
     }
 
-    internal static TouchBarInput Open(Action<double> touched)
+    internal static TouchBarInput Open(Action<bool, double> touched)
     {
         bool matched = false;
         foreach (HidDevice device in DeviceList.Local.GetHidDevices(0x05AC, 0x8302))
@@ -58,6 +64,8 @@ internal sealed class TouchBarInput : IDisposable
             : "Touch Bar digitizer interface unavailable.");
     }
 
+    internal bool Running { get { return !disposed && receiver.IsRunning; } }
+
     private void ReadReports(object sender, EventArgs args)
     {
         Report report;
@@ -67,7 +75,6 @@ internal sealed class TouchBarInput : IDisposable
                 continue;
 
             bool recognized = false;
-            bool pressed = false;
             double? position = null;
             for (int index = 0; index + 3 < parser.ValueCount; index++)
             {
@@ -83,7 +90,6 @@ internal sealed class TouchBarInput : IDisposable
                 if (contact.GetPhysicalValue() == 0)
                     continue;
 
-                pressed = true;
                 double width = horizontal.DataItem.PhysicalMaximum - horizontal.DataItem.PhysicalMinimum;
                 if (width > 0 && !position.HasValue)
                     position = (horizontal.GetPhysicalValue() - horizontal.DataItem.PhysicalMinimum) / width;
@@ -91,14 +97,20 @@ internal sealed class TouchBarInput : IDisposable
 
             if (!recognized)
                 continue;
-            if (!pressed)
-                armed = true;
-            else if (armed)
+            try
             {
-                armed = false;
-                if (position >= 0 && position <= 1)
-                    tapped(position.Value);
+                if (position.HasValue)
+                {
+                    down = true;
+                    touched(true, Math.Max(0, Math.Min(1, position.Value)));
+                }
+                else if (down)
+                {
+                    down = false;
+                    touched(false, Double.NaN);
+                }
             }
+            catch (Exception ex) { Trace.WriteLine("Touch Bar input handler: " + ex); }
         }
     }
 
@@ -110,56 +122,95 @@ internal sealed class TouchBarInput : IDisposable
     }
 }
 
+internal enum TouchBarKind { Blank, Tap, Repeat, Slider, Widget, Layer }
+
 internal static class TouchBarActions
 {
-    internal static readonly ushort[] Keys = { 0, 0x1B, 0xAD, 0xAE, 0xAF, 0xB3, 0xB1, 0xB0,
+    // Numbers 0-24 are stored in version 1 layout files and must not change.
+    internal const int None = 0, Esc = 1, Mute = 2, VolumeDown = 3, VolumeUp = 4, PlayPause = 5, Previous = 6, Next = 7,
+        F1 = 8, F12 = 19, TaskView = 20, Search = 21, Desktop = 22, Calculator = 23, Screenshot = 24, LegacyLast = 24,
+        BrightnessDown = 25, BrightnessUp = 26, VolumeSlider = 27, BrightnessSlider = 28, Lock = 29, Emoji = 30,
+        Notifications = 31, Clock = 32, Battery = 33, Open = 34, Shortcut = 35, FnLayer = 36;
+
+    private static readonly ushort[] Keys = { 0, 0x1B, 0xAD, 0xAE, 0xAF, 0xB3, 0xB1, 0xB0,
         0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B };
     internal static readonly string[] Names = { "No action", "Esc", "Mute", "Volume down", "Volume up",
         "Play / pause", "Previous track", "Next track", "F1", "F2", "F3", "F4", "F5", "F6",
         "F7", "F8", "F9", "F10", "F11", "F12",
-        "Task View", "Search", "Show Desktop", "Calculator", "Screenshot" };
+        "Task View", "Search", "Show Desktop", "Calculator", "Screenshot",
+        "Brightness down", "Brightness up", "Volume slider", "Brightness slider", "Lock", "Emoji",
+        "Notifications", "Clock", "Battery", "Open", "Shortcut", "Function keys" };
 
     // Short captions and Segoe MDL2 glyphs for drawing keys (null glyph = text-only key).
-    internal static readonly string[] Captions = { "", "esc", "Mute", "Volume –", "Volume +", "Play / Pause",
+    internal static readonly string[] Captions = { "Space", "esc", "Mute", "Volume –", "Volume +", "Play / Pause",
         "Previous", "Next", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
-        "Task View", "Search", "Desktop", "Calculator", "Screenshot" };
+        "Task View", "Search", "Desktop", "Calculator", "Screenshot",
+        "Brightness –", "Brightness +", "Volume Slider", "Brightness Slider", "Lock", "Emoji",
+        "Notifications", "Clock", "Battery", "Open…", "Shortcut…", "fn" };
     internal static readonly string[] Glyphs = { null, null, "", "", "", "",
         "", "", null, null, null, null, null, null, null, null, null, null, null, null,
-        "", "", "", "", "" };
+        "", "", "", "", "",
+        "", "", "", "", "", "",
+        "", "", "", "", "", null };
 
     private const ushort Win = 0x5B, Shift = 0x10;
-    private static readonly ushort[][] Combos =
+    private static readonly Dictionary<int, ushort[]> Combos = new Dictionary<int, ushort[]>
     {
-        new ushort[] { Win, 0x09 }, new ushort[] { Win, 0x53 }, new ushort[] { Win, 0x44 }, null,
-        new ushort[] { Win, Shift, 0x53 }
+        { TaskView, new ushort[] { Win, 0x09 } }, { Search, new ushort[] { Win, 0x53 } }, { Desktop, new ushort[] { Win, 0x44 } },
+        { Screenshot, new ushort[] { Win, Shift, 0x53 } }, { Emoji, new ushort[] { Win, 0xBE } }, { Notifications, new ushort[] { Win, 0x41 } }
     };
 
-    internal static int TileAt(double position, int count)
+    internal static int Find(string name)
     {
-        if (Double.IsNaN(position) || position < 0 || position > 1 || count < 1)
-            return -1;
-        return Math.Min(count - 1, (int)(position * count));
+        for (int i = 0; i < Names.Length; i++)
+            if (String.Equals(Names[i], name, StringComparison.OrdinalIgnoreCase))
+                return i;
+        return -1;
     }
 
-    internal static void Press(int action)
+    internal static TouchBarKind Kind(int action)
     {
-        if (action >= Keys.Length && action < Names.Length)
+        switch (action)
         {
-            ushort[] combo = Combos[action - Keys.Length];
-            if (combo == null)
-            {
-                try { using (System.Diagnostics.Process.Start("calc.exe")) { } }
-                catch (Exception) { }
-                return;
-            }
-            var sequence = new Input[combo.Length * 2];
-            for (int i = 0; i < combo.Length; i++)
-            {
-                sequence[i] = new Input { Type = 1, Value = new InputValue { Keyboard = new KeyboardInput { Key = combo[i] } } };
-                sequence[sequence.Length - 1 - i] = new Input { Type = 1, Value = new InputValue { Keyboard = new KeyboardInput { Key = combo[i], Flags = 2u } } };
-            }
-            SendInput((uint)sequence.Length, sequence, Marshal.SizeOf(typeof(Input)));
+            case None: return TouchBarKind.Blank;
+            case VolumeDown: case VolumeUp: case BrightnessDown: case BrightnessUp: return TouchBarKind.Repeat;
+            case VolumeSlider: case BrightnessSlider: return TouchBarKind.Slider;
+            case Clock: case Battery: return TouchBarKind.Widget;
+            case FnLayer: return TouchBarKind.Layer;
+            default: return TouchBarKind.Tap;
+        }
+    }
+
+    internal static float GlyphScale(int action)
+    {
+        return action == BrightnessDown ? 0.72f : 1f;
+    }
+
+    internal static bool NeedsArgument(int action)
+    {
+        return action == Open || action == Shortcut;
+    }
+
+    // Runs an action. Safe to call from any thread.
+    internal static void Press(int action, string argument)
+    {
+        ushort[] combo;
+        if (Combos.TryGetValue(action, out combo))
+        {
+            SendKeys(combo);
             return;
+        }
+        switch (action)
+        {
+            case Calculator: Start("calc.exe"); return;
+            case Lock: LockWorkStation(); return;
+            case BrightnessDown: DisplayBrightness.Step(-6); return;
+            case BrightnessUp: DisplayBrightness.Step(6); return;
+            case Open: if (!String.IsNullOrEmpty(argument)) Start(argument); return;
+            case Shortcut:
+                ushort[] keys = ParseShortcut(argument);
+                if (keys != null) SendKeys(keys);
+                return;
         }
         if (action <= 0 || action >= Keys.Length)
             return;
@@ -176,6 +227,88 @@ internal static class TouchBarActions
             SendInput(1, new[] { inputs[1] }, size);
     }
 
+    private static void Start(string target)
+    {
+        try { using (Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })) { } }
+        catch (Exception ex) { Trace.WriteLine("Touch Bar could not open " + target + ": " + ex.Message); }
+    }
+
+    // "Ctrl+Shift+T", "Win+Shift+S", "Alt+F4". Returns virtual-key codes, modifiers first, or null.
+    internal static ushort[] ParseShortcut(string text)
+    {
+        if (String.IsNullOrEmpty(text) || text.Length > 64)
+            return null;
+        var keys = new List<ushort>();
+        bool main = false;
+        foreach (string raw in text.Split('+'))
+        {
+            string part = raw.Trim().ToLowerInvariant();
+            if (part.Length == 0) return null;
+            ushort code;
+            switch (part)
+            {
+                case "ctrl": case "control": code = 0x11; break;
+                case "shift": code = 0x10; break;
+                case "alt": code = 0x12; break;
+                case "win": case "windows": code = Win; break;
+                case "esc": code = 0x1B; break;
+                case "del": code = 0x2E; break;
+                case "backspace": code = 0x08; break;
+                case "pgup": code = 0x21; break;
+                case "pgdn": code = 0x22; break;
+                case "enter": code = 0x0D; break;
+                case "space": code = 0x20; break;
+                case "tab": code = 0x09; break;
+                case "plus": code = 0xBB; break;
+                case "minus": code = 0xBD; break;
+                case "comma": code = 0xBC; break;
+                case "period": case ".": code = 0xBE; break;
+                default:
+                    if (main) return null;
+                    System.Windows.Forms.Keys parsed;
+                    if (part.Length == 1 && Char.IsLetterOrDigit(part[0]))
+                        code = (ushort)Char.ToUpperInvariant(part[0]);
+                    else if (Enum.TryParse(raw.Trim(), true, out parsed) && (int)parsed > 0 && (int)parsed < 0xFF
+                        && !Char.IsDigit(raw.Trim()[0]))
+                        code = (ushort)parsed;
+                    else
+                        return null;
+                    main = true;
+                    break;
+            }
+            if (code == 0x11 || code == 0x10 || code == 0x12 || code == Win)
+            {
+                if (main || keys.Contains(code)) return null;
+            }
+            else main = true;
+            keys.Add(code);
+        }
+        return main ? keys.ToArray() : null;
+    }
+
+    private static bool Extended(ushort key)
+    {
+        // Navigation keys and the right-hand modifiers need the extended flag to reach programs correctly.
+        return (key >= 0x21 && key <= 0x28) || key == 0x2D || key == 0x2E || key == Win || key == 0x2C || key == 0x6F;
+    }
+
+    private static void SendKeys(ushort[] combo)
+    {
+        var sequence = new Input[combo.Length * 2];
+        for (int i = 0; i < combo.Length; i++)
+        {
+            uint extended = Extended(combo[i]) ? 1u : 0u;
+            sequence[i] = new Input { Type = 1, Value = new InputValue { Keyboard = new KeyboardInput { Key = combo[i], Flags = extended } } };
+            sequence[sequence.Length - 1 - i] = new Input { Type = 1, Value = new InputValue { Keyboard = new KeyboardInput { Key = combo[i], Flags = extended | 2u } } };
+        }
+        int size = Marshal.SizeOf(typeof(Input));
+        uint sent = SendInput((uint)sequence.Length, sequence, size);
+        // If Windows blocked part of the sequence, release whatever was pressed so no key stays down.
+        if (sent < sequence.Length && sent > 0)
+            for (int i = (int)Math.Min(sent, combo.Length) - 1; i >= 0; i--)
+                SendInput(1, new[] { sequence[sequence.Length - 1 - i] }, size);
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct Input { internal uint Type; internal InputValue Value; }
     [StructLayout(LayoutKind.Explicit, Size = 32)]
@@ -189,6 +322,69 @@ internal static class TouchBarActions
     }
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LockWorkStation();
+}
+
+// Built-in display brightness through the WMI monitor classes (0-100).
+internal static class DisplayBrightness
+{
+    private static readonly object Sync = new object();
+
+    internal static int Read()
+    {
+        lock (Sync)
+            using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
+            using (var rows = searcher.Get())
+                foreach (ManagementObject row in rows)
+                    using (row)
+                        return Convert.ToInt32(row["CurrentBrightness"]);
+        throw new InvalidOperationException("Windows does not report a brightness control for this display.");
+    }
+
+    internal static void Set(int level)
+    {
+        level = Math.Max(0, Math.Min(100, level));
+        lock (Sync)
+            using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE"))
+            using (var rows = searcher.Get())
+                foreach (ManagementObject row in rows)
+                    using (row)
+                    {
+                        row.InvokeMethod("WmiSetBrightness", new object[] { 0u, (byte)level });
+                        return;
+                    }
+    }
+
+    internal static void Step(int delta)
+    {
+        try { Set(Read() + delta); }
+        catch (Exception ex) { Trace.WriteLine("Brightness: " + ex.Message); }
+    }
+}
+
+// Default playback device volume through Core Audio (0..1).
+internal static class SystemVolume
+{
+    internal static float Read()
+    {
+        using (var enumerator = new NAudio.CoreAudioApi.MMDeviceEnumerator())
+        using (var device = enumerator.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.Role.Multimedia))
+            return device.AudioEndpointVolume.Mute ? 0 : device.AudioEndpointVolume.MasterVolumeLevelScalar;
+    }
+
+    internal static void Set(float level)
+    {
+        level = Math.Max(0, Math.Min(1, level));
+        using (var enumerator = new NAudio.CoreAudioApi.MMDeviceEnumerator())
+        using (var device = enumerator.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.Role.Multimedia))
+        {
+            device.AudioEndpointVolume.MasterVolumeLevelScalar = level;
+            if (device.AudioEndpointVolume.Mute != (level == 0))
+                device.AudioEndpointVolume.Mute = level == 0;
+        }
+    }
 }
 
 internal static class EmbeddedDependencies

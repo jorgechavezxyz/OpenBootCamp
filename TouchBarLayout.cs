@@ -1,0 +1,462 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Windows.Forms;
+
+// One key on the Touch Bar. Width is relative: 1 is a normal key, 0.5 to 4 in half steps.
+internal sealed class TouchBarKey
+{
+    internal const float MinWidth = 0.5f, MaxWidth = 4f;
+    internal int Action;
+    internal float Width = 1;
+    internal string Label;       // optional caption that replaces the default
+    internal string Argument;    // program or address for Open, key combination for Shortcut
+
+    internal TouchBarKey(int action) { Action = action; }
+
+    internal TouchBarKey Clone()
+    {
+        return new TouchBarKey(Action) { Width = Width, Label = Label, Argument = Argument };
+    }
+
+    internal static List<TouchBarKey> List(params int[] actions)
+    {
+        var keys = new List<TouchBarKey>(actions.Length);
+        foreach (int action in actions)
+            keys.Add(new TouchBarKey(action));
+        return keys;
+    }
+
+    internal static List<TouchBarKey> Copy(IList<TouchBarKey> keys)
+    {
+        var copy = new List<TouchBarKey>(keys.Count);
+        foreach (TouchBarKey key in keys)
+            copy.Add(key.Clone());
+        return copy;
+    }
+
+    internal static bool Same(IList<TouchBarKey> a, IList<TouchBarKey> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+            if (a[i].Action != b[i].Action || a[i].Width != b[i].Width || a[i].Label != b[i].Label || a[i].Argument != b[i].Argument)
+                return false;
+        return true;
+    }
+
+    internal string Caption
+    {
+        get { return String.IsNullOrEmpty(Label) ? TouchBarActions.Captions[Action] : Label; }
+    }
+}
+
+// The saved Touch Bar setup: the standard layer, the layer shown while Fn is held,
+// and optional standard layers for specific programs (keyed by lower-case file name).
+internal sealed class TouchBarLayout
+{
+    internal const int MaxKeys = 16;
+    internal const string Header = "# T2 Control Touch Bar layout 2";
+    internal List<TouchBarKey> Main;
+    internal List<TouchBarKey> Fn;
+    internal readonly SortedDictionary<string, List<TouchBarKey>> Apps = new SortedDictionary<string, List<TouchBarKey>>(StringComparer.OrdinalIgnoreCase);
+    internal bool PartialUpdates;
+
+    internal static readonly int[] SystemPreset = { TouchBarActions.Esc, TouchBarActions.BrightnessSlider, TouchBarActions.VolumeDown,
+        TouchBarActions.Mute, TouchBarActions.VolumeUp, TouchBarActions.Previous, TouchBarActions.PlayPause, TouchBarActions.Next, TouchBarActions.Search };
+    internal static readonly int[] FunctionPreset = { 1, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };
+
+    internal static TouchBarLayout Default()
+    {
+        return new TouchBarLayout { Main = TouchBarKey.List(SystemPreset), Fn = TouchBarKey.List(FunctionPreset) };
+    }
+
+    internal TouchBarLayout Clone()
+    {
+        var copy = new TouchBarLayout { Main = TouchBarKey.Copy(Main), Fn = TouchBarKey.Copy(Fn), PartialUpdates = PartialUpdates };
+        foreach (KeyValuePair<string, List<TouchBarKey>> app in Apps)
+            copy.Apps[app.Key] = TouchBarKey.Copy(app.Value);
+        return copy;
+    }
+
+    // The keys shown for a program (null = no program) and Fn state.
+    internal List<TouchBarKey> KeysFor(string program, bool fn)
+    {
+        if (fn) return Fn;
+        List<TouchBarKey> keys;
+        if (program != null && Apps.TryGetValue(program, out keys))
+            return keys;
+        return Main;
+    }
+
+    // Programs whose keys open something: shown to the user before an imported layout is used.
+    internal List<string> LaunchTargets()
+    {
+        var targets = new List<string>();
+        Action<List<TouchBarKey>> collect = keys =>
+        {
+            foreach (TouchBarKey key in keys)
+                if (key.Action == TouchBarActions.Open && !String.IsNullOrEmpty(key.Argument) && !targets.Contains(key.Argument))
+                    targets.Add(key.Argument);
+        };
+        collect(Main);
+        collect(Fn);
+        foreach (List<TouchBarKey> keys in Apps.Values)
+            collect(keys);
+        return targets;
+    }
+
+    // ───────────── File format ─────────────
+    // Version 2: a header line, then sections "[main]", "[fn]", "[app name.exe]" and "[options]".
+    // Each key line is: action name TAB width TAB label TAB argument (trailing fields optional).
+    // Version 1 files (six names, or up to eight names followed by their numbers) are still read.
+
+    internal static TouchBarLayout Read(string path)
+    {
+        if (new FileInfo(path).Length > 256 * 1024)
+            throw new InvalidDataException("The Touch Bar layout file is too large.");
+        return Parse(File.ReadAllLines(path, Encoding.UTF8));
+    }
+
+    internal static TouchBarLayout Parse(string[] lines)
+    {
+        if (lines.Length > 0 && lines[0].StartsWith("# T2 Control Touch Bar layout", StringComparison.Ordinal))
+            return ParseVersion2(lines);
+        TouchBarLayout layout = Default();
+        layout.Main = ParseVersion1(lines);
+        return layout;
+    }
+
+    private static List<TouchBarKey> ParseVersion1(string[] lines)
+    {
+        var keys = new List<TouchBarKey>();
+        // Six lines are either six names (the first format) or three names and their numbers.
+        bool numbered = lines.Length == 6;
+        for (int i = 3; numbered && i < 6; i++)
+        {
+            int ignored;
+            numbered = Int32.TryParse(lines[i], NumberStyles.None, CultureInfo.InvariantCulture, out ignored);
+        }
+        if (lines.Length == 6 && !numbered)
+        {
+            foreach (string line in lines)
+                keys.Add(new TouchBarKey(Math.Max(0, TouchBarActions.Find(line))));
+            return keys;
+        }
+        int count = lines.Length / 2;
+        if (lines.Length % 2 != 0 || count < 1 || count > MaxKeys)
+            throw new InvalidDataException("This is not a T2 Control Touch Bar layout.");
+        for (int i = 0; i < count; i++)
+        {
+            int action;
+            if (!Int32.TryParse(lines[count + i], NumberStyles.None, CultureInfo.InvariantCulture, out action)
+                || action < 0 || action > TouchBarActions.LegacyLast)
+                throw new InvalidDataException("The layout contains an unknown action.");
+            keys.Add(new TouchBarKey(action));
+        }
+        return keys;
+    }
+
+    private static TouchBarLayout ParseVersion2(string[] lines)
+    {
+        var layout = new TouchBarLayout();
+        List<TouchBarKey> section = null;
+        bool options = false;
+        for (int n = 1; n < lines.Length; n++)
+        {
+            string line = lines[n];
+            if (line.Trim().Length == 0 || line.StartsWith("#", StringComparison.Ordinal))
+                continue;
+            if (line.StartsWith("[", StringComparison.Ordinal) && line.TrimEnd().EndsWith("]", StringComparison.Ordinal))
+            {
+                string name = line.Trim().Substring(1, line.Trim().Length - 2).Trim();
+                options = name == "options";
+                section = null;
+                if (name == "main") section = layout.Main = new List<TouchBarKey>();
+                else if (name == "fn") section = layout.Fn = new List<TouchBarKey>();
+                else if (name.StartsWith("app ", StringComparison.Ordinal))
+                {
+                    string program = ProgramName(name.Substring(4));
+                    if (program == null)
+                        throw new InvalidDataException("Line " + (n + 1) + ": invalid program name.");
+                    section = layout.Apps[program] = new List<TouchBarKey>();
+                }
+                else if (!options)
+                    throw new InvalidDataException("Line " + (n + 1) + ": unknown section " + name + ".");
+                continue;
+            }
+            string[] fields = line.Split(new[] { '\t' }, 4);
+            if (options)
+            {
+                if (fields[0] == "partial")
+                    layout.PartialUpdates = fields.Length > 1 && fields[1].Trim() == "1";
+                continue;
+            }
+            if (section == null)
+                throw new InvalidDataException("Line " + (n + 1) + ": key outside a section.");
+            if (section.Count >= MaxKeys)
+                throw new InvalidDataException("A layer can have at most " + MaxKeys + " keys.");
+            int action = TouchBarActions.Find(fields[0].Trim());
+            if (action < 0)
+                throw new InvalidDataException("Line " + (n + 1) + ": unknown action \"" + fields[0].Trim() + "\".");
+            var key = new TouchBarKey(action);
+            float width;
+            if (fields.Length > 1 && fields[1].Trim().Length > 0)
+            {
+                if (!Single.TryParse(fields[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out width))
+                    throw new InvalidDataException("Line " + (n + 1) + ": invalid key width.");
+                key.Width = ClampWidth(width);
+            }
+            if (fields.Length > 2 && fields[2].Length > 0) key.Label = Limit(fields[2], 24);
+            if (fields.Length > 3 && fields[3].Length > 0) key.Argument = Limit(fields[3], 1024);
+            section.Add(key);
+        }
+        if (layout.Main == null) layout.Main = TouchBarKey.List(SystemPreset);
+        if (layout.Fn == null) layout.Fn = TouchBarKey.List(FunctionPreset);
+        return layout;
+    }
+
+    internal void Save(string path)
+    {
+        var lines = new List<string> { Header, "[main]" };
+        Write(lines, Main);
+        lines.Add("[fn]");
+        Write(lines, Fn);
+        foreach (KeyValuePair<string, List<TouchBarKey>> app in Apps)
+        {
+            lines.Add("[app " + app.Key + "]");
+            Write(lines, app.Value);
+        }
+        lines.Add("[options]");
+        lines.Add("partial\t" + (PartialUpdates ? "1" : "0"));
+
+        string directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        Directory.CreateDirectory(directory);
+        string staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllLines(staging, lines, new UTF8Encoding(false));
+            if (File.Exists(path))
+                File.Replace(staging, path, null);
+            else
+                File.Move(staging, path);
+        }
+        finally { if (File.Exists(staging)) File.Delete(staging); }
+    }
+
+    private static void Write(List<string> lines, List<TouchBarKey> keys)
+    {
+        foreach (TouchBarKey key in keys)
+            lines.Add(TouchBarActions.Names[key.Action] + "\t" + key.Width.ToString(CultureInfo.InvariantCulture)
+                + "\t" + Clean(key.Label) + "\t" + Clean(key.Argument));
+    }
+
+    private static string Clean(string value)
+    {
+        return value == null ? "" : value.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ');
+    }
+
+    private static string Limit(string value, int length)
+    {
+        return value.Length > length ? value.Substring(0, length) : value;
+    }
+
+    internal static float ClampWidth(float width)
+    {
+        if (Single.IsNaN(width)) return 1;
+        return Math.Max(TouchBarKey.MinWidth, Math.Min(TouchBarKey.MaxWidth, (float)Math.Round(width * 2) / 2));
+    }
+
+    // "Notepad.EXE" -> "notepad.exe"; null when it is not a plain file name.
+    internal static string ProgramName(string value)
+    {
+        if (value == null) return null;
+        string name = value.Trim();
+        if (name.Length == 0 || name.Length > 128 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.IndexOf(']') >= 0)
+            return null;
+        if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            name += ".exe";
+        return name.ToLowerInvariant();
+    }
+
+    // ───────────── Geometry ─────────────
+
+    // Cells for each key across the strip, proportional to the key widths.
+    internal static RectangleF[] Cells(RectangleF strip, IList<TouchBarKey> keys)
+    {
+        var cells = new RectangleF[keys.Count];
+        float total = 0;
+        foreach (TouchBarKey key in keys) total += key.Width;
+        if (total <= 0) return cells;
+        float x = strip.Left;
+        for (int i = 0; i < keys.Count; i++)
+        {
+            float w = strip.Width * keys[i].Width / total;
+            cells[i] = new RectangleF(x, strip.Top, w, strip.Height);
+            x += w;
+        }
+        return cells;
+    }
+
+    // Key index under a horizontal position from 0 (left edge) to 1 (right edge), or -1.
+    internal static int KeyAt(IList<TouchBarKey> keys, double position)
+    {
+        if (keys == null || keys.Count == 0 || Double.IsNaN(position) || position < 0 || position > 1)
+            return -1;
+        double total = 0;
+        foreach (TouchBarKey key in keys) total += key.Width;
+        double x = 0;
+        for (int i = 0; i < keys.Count; i++)
+        {
+            x += keys[i].Width / total;
+            if (position < x) return i;
+        }
+        return keys.Count - 1;
+    }
+
+    // Position (0..1) of a key's left and right edges.
+    internal static void Span(IList<TouchBarKey> keys, int index, out double left, out double right)
+    {
+        double total = 0, x = 0;
+        foreach (TouchBarKey key in keys) total += key.Width;
+        for (int i = 0; i < index; i++) x += keys[i].Width;
+        left = x / total;
+        right = (x + keys[index].Width) / total;
+    }
+}
+
+// What the Touch Bar shows besides the keys themselves.
+internal sealed class TouchBarState
+{
+    internal int Pressed = -1;          // key drawn pressed
+    internal int Highlight = -1;        // key outlined (drop target in the editor)
+    internal int InsertBefore = -1;     // insertion marker before this key (Count = after the last key)
+    internal int SliderAction;          // non-zero while a slider is being dragged
+    internal float SliderLevel;         // 0..1
+    internal bool FnLayer;              // the keys come from the Fn layer
+}
+
+internal static class TouchBarRenderer
+{
+    private static readonly Color KeyFill = Color.FromArgb(52, 52, 52);
+    private static readonly Color KeyPressed = Color.FromArgb(112, 112, 112);
+
+    // Draws a layer. For the hardware frame (2170 x 60) sizes are in device pixels;
+    // for the editor preview they follow the screen DPI.
+    internal static void Draw(Graphics g, Rectangle bounds, IList<TouchBarKey> keys, TouchBarState state, bool hardware)
+    {
+        if (bounds.Width < 20 || bounds.Height < 10)
+            return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        if (state != null && state.SliderAction != 0)
+        {
+            DrawSlider(g, bounds, state.SliderAction, state.SliderLevel, hardware);
+            return;
+        }
+        float k = hardware ? 1 : Theme.Scale;
+        float gap = hardware ? 10 : 6 * k, radius = hardware ? 10 : 6 * k;
+        float inset = hardware ? 4 : 2 * k;
+        RectangleF[] cells = TouchBarLayout.Cells(bounds, keys);
+        using (var font = new Font("Segoe UI Semibold", bounds.Height * (hardware ? 0.36f : 0.26f), GraphicsUnit.Pixel))
+        {
+            for (int i = 0; i < keys.Count; i++)
+            {
+                RectangleF cell = cells[i];
+                var key = new RectangleF(cell.Left + gap / 2, cell.Top + inset, Math.Max(1, cell.Width - gap), cell.Height - 2 * inset);
+                TouchBarKey item = keys[i];
+                bool pressed = state != null && state.Pressed == i;
+                bool highlight = state != null && state.Highlight == i;
+                TouchBarKind kind = TouchBarActions.Kind(item.Action);
+                if (highlight)
+                    Theme.DrawRound(g, Theme.Accent, 2 * k, key, radius);
+                if (kind == TouchBarKind.Blank)
+                {
+                    if (!hardware)
+                        using (var pen = new Pen(Color.FromArgb(70, 70, 70), k) { DashStyle = DashStyle.Dash })
+                            g.DrawRectangle(pen, key.X, key.Y, key.Width, key.Height);
+                    continue;
+                }
+                if (kind != TouchBarKind.Widget)
+                    Theme.FillRound(g, pressed ? KeyPressed : highlight ? Theme.TileHover : KeyFill, key, radius);
+                DrawContent(g, key, item, font, hardware);
+            }
+            if (!hardware && state != null && state.InsertBefore >= 0 && keys.Count > 0)
+            {
+                float x = state.InsertBefore >= keys.Count ? cells[keys.Count - 1].Right - 1 : cells[state.InsertBefore].Left;
+                using (var brush = new SolidBrush(Theme.Accent))
+                    g.FillRectangle(brush, x - 1.5f * k, bounds.Top, 3 * k, bounds.Height);
+            }
+        }
+    }
+
+    private static void DrawContent(Graphics g, RectangleF key, TouchBarKey item, Font font, bool hardware)
+    {
+        int action = item.Action;
+        string text = null;
+        if (action == TouchBarActions.Clock)
+            text = DateTime.Now.ToString("t", CultureInfo.CurrentCulture);
+        else if (action == TouchBarActions.Battery)
+            text = BatteryText();
+        else if (!String.IsNullOrEmpty(item.Label) || TouchBarActions.Glyphs[action] == null)
+            text = item.Caption;
+
+        string glyph = TouchBarActions.Glyphs[action];
+        float glyphSize = key.Height * (hardware ? 0.55f : 0.52f) * TouchBarActions.GlyphScale(action);
+        if (text == null)
+        {
+            Theme.Glyph(g, glyph, glyphSize, Color.White, key, false);
+            return;
+        }
+        // Glyph and text side by side when the key is wide enough, else the text alone.
+        Size measured = TextRenderer.MeasureText(g, text, font, Size.Empty, TextFormatFlags.NoPadding);
+        bool both = glyph != null && measured.Width + key.Height * 1.1f < key.Width && action != TouchBarActions.Clock;
+        RectangleF textArea = key;
+        if (both)
+        {
+            float total = key.Height * 0.8f + measured.Width;
+            float left = key.Left + (key.Width - total) / 2;
+            Theme.Glyph(g, glyph, glyphSize * 0.85f, Color.White, new RectangleF(left, key.Top, key.Height * 0.7f, key.Height), false);
+            textArea = new RectangleF(left + key.Height * 0.8f, key.Top, measured.Width + 2, key.Height);
+        }
+        TextRenderer.DrawText(g, text, font, Rectangle.Round(textArea), Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix
+            | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+    }
+
+    private static string BatteryText()
+    {
+        PowerStatus status = SystemInformation.PowerStatus;
+        if (status.BatteryChargeStatus == BatteryChargeStatus.NoSystemBattery || status.BatteryLifePercent > 1)
+            return "—";
+        string percent = ((int)Math.Round(status.BatteryLifePercent * 100)).ToString(CultureInfo.CurrentCulture) + "%";
+        return status.PowerLineStatus == PowerLineStatus.Online ? percent + " ⚡" : percent;
+    }
+
+    // While a slider is dragged it fills the whole bar: icon, track and percentage.
+    private static void DrawSlider(Graphics g, Rectangle bounds, int action, float level, bool hardware)
+    {
+        float k = hardware ? 1 : Theme.Scale;
+        float h = bounds.Height;
+        level = Math.Max(0, Math.Min(1, level));
+        var icon = new RectangleF(bounds.Left + 10 * k, bounds.Top, h * 1.4f, h);
+        Theme.Glyph(g, TouchBarActions.Glyphs[action], h * 0.5f, Color.White, icon, false);
+        float trackLeft = icon.Right + 16 * k, trackRight = bounds.Right - h * 2.2f;
+        float trackHeight = Math.Max(4, h * 0.14f), cy = bounds.Top + h / 2;
+        var track = new RectangleF(trackLeft, cy - trackHeight / 2, Math.Max(1, trackRight - trackLeft), trackHeight);
+        Theme.FillRound(g, Color.FromArgb(80, 80, 80), track, trackHeight / 2);
+        var fill = new RectangleF(track.Left, track.Top, Math.Max(trackHeight, track.Width * level), trackHeight);
+        Theme.FillRound(g, Color.White, fill, trackHeight / 2);
+        float knob = h * 0.58f;
+        float kx = track.Left + track.Width * level;
+        using (var brush = new SolidBrush(Color.White))
+            g.FillEllipse(brush, kx - knob / 2, cy - knob / 2, knob, knob);
+        using (var font = new Font("Segoe UI Semibold", h * (hardware ? 0.36f : 0.3f), GraphicsUnit.Pixel))
+            TextRenderer.DrawText(g, ((int)Math.Round(level * 100)).ToString(CultureInfo.CurrentCulture) + "%", font,
+                Rectangle.Round(new RectangleF(trackRight + 8 * k, bounds.Top, bounds.Right - trackRight - 12 * k, h)), Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+    }
+}

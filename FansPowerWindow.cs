@@ -294,16 +294,16 @@ internal sealed partial class ControlPanel
         await SelectFanMode(2);
     }
 
-    private static string Prompt(IWin32Window owner, string title, string label)
+    private static string Prompt(IWin32Window owner, string title, string label, int maxLength = 40, string initial = null, int width = 360)
     {
-        using (Form form = Theme.NewWindow(title, 360, 150))
+        using (Form form = Theme.NewWindow(title, width, 150))
         {
-            Place(form, new Caption(label, 10.5f), 16, 12, 328, 26);
+            Place(form, new Caption(label, 10.5f), 16, 12, width - 32, 26);
             var box = Place(form, new TextBox
             {
-                MaxLength = 40, BackColor = Theme.Tile, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Segoe UI", 11f)
-            }, 16, 42, 328, 30);
+                MaxLength = maxLength, BackColor = Theme.Tile, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Segoe UI", 11f), Text = initial ?? ""
+            }, 16, 42, width - 32, 30);
             var ok = Place(form, new Button { Text = "Save", DialogResult = DialogResult.OK }, 168, 96, 84, 36);
             var cancel = Place(form, new Button { Text = "Cancel", DialogResult = DialogResult.Cancel }, 260, 96, 84, 36);
             foreach (Button b in new[] { ok, cancel })

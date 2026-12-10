@@ -287,6 +287,7 @@ internal sealed partial class ControlPanel : Form
         refreshTimer.Start();
         var battery = UpdateBattery();
         var touch = ReadTouchBarBrightness();
+        StartTouchBar();
         if (coolingSupported && !coolingReady && !readingFans && CoolingHardware.FindModule() != null && !CoolingHardware.DriverMissing())
             await RefreshCooling(false);
         await battery;
@@ -768,6 +769,9 @@ internal sealed partial class ControlPanel : Form
         const int PowerBroadcast = 0x0218;
         const int Suspend = 0x0004;
         const int PowerStatusChange = 0x000A;
+        const int ResumeAutomatic = 0x0012;
+        if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == ResumeAutomatic)
+            ResumeTouchBar();
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == Suspend && fanControlStop != null)
             fanControlStop.Cancel();
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == PowerStatusChange && batteryHeader != null)
@@ -782,7 +786,7 @@ internal sealed partial class ControlPanel : Form
     {
         if (disposing)
         {
-            StopTouchBarInput();
+            StopTouchBar();
             if (refreshTimer != null)
                 refreshTimer.Dispose();
         }

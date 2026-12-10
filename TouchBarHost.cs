@@ -1,0 +1,495 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Threading;
+
+// Drives the Touch Bar while T2 Control runs: draws the current layer on one render thread,
+// turns digitizer reports into presses, repeats and slider drags, follows the Fn key and the
+// foreground program, and recovers after sleep or a failed transfer.
+internal sealed class TouchBarHost : IDisposable
+{
+    private const int RepeatDelay = 380, RepeatInterval = 70, RetryDelay = 4000, WidgetInterval = 10000;
+    private const string MutexName = @"Local\T2Control.TouchBar";
+
+    private readonly object sync = new object();
+    private readonly AutoResetEvent wake = new AutoResetEvent(false);
+    private readonly Thread renderThread;
+    private readonly Mutex ownership;
+    private volatile bool disposed;
+
+    // Guarded by sync.
+    private TouchBarLayout layout;
+    private List<TouchBarKey> previewKeys;
+    private string program;
+    private bool fnHeld, fnLatched;
+    private List<TouchBarKey> shown = new List<TouchBarKey>();
+    private bool touching, cancelled, fired;
+    private int pressed = -1;
+    private int sliderAction;
+    private float sliderLevel, sliderStart;
+    private double sliderOrigin;
+    private bool forceFull, reconnect;
+    private string status = "Starting the Touch Bar…";
+
+    private TouchBarInput input;
+    private TouchBarFnWatcher fnWatcher;
+    private readonly Timer repeatTimer, widgetTimer, retryTimer;
+    private readonly SliderWriter sliderWriter = new SliderWriter();
+
+    internal event Action<string> StatusChanged;
+
+    private TouchBarHost(TouchBarLayout layout, Mutex ownership)
+    {
+        this.layout = layout;
+        this.ownership = ownership;
+        repeatTimer = new Timer(delegate { Repeat(); });
+        widgetTimer = new Timer(delegate { if (ShowsWidgets()) wake.Set(); }, null, WidgetInterval, WidgetInterval);
+        retryTimer = new Timer(delegate { lock (sync) reconnect = true; wake.Set(); });
+        reconnect = true;
+        renderThread = new Thread(RenderLoop) { IsBackground = true, Name = "Touch Bar renderer" };
+        renderThread.Start();
+        wake.Set();
+    }
+
+    // Returns null when another T2 Control process already drives the Touch Bar.
+    internal static TouchBarHost Start(TouchBarLayout layout)
+    {
+        var mutex = new Mutex(false, MutexName);
+        bool owned;
+        try { owned = mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { owned = true; }
+        if (!owned)
+        {
+            mutex.Dispose();
+            return null;
+        }
+        return new TouchBarHost(layout.Clone(), mutex);
+    }
+
+    internal string Status { get { lock (sync) return status; } }
+
+    internal void SetLayout(TouchBarLayout value)
+    {
+        lock (sync)
+        {
+            layout = value.Clone();
+            ResetTouch();
+            forceFull = true;
+        }
+        wake.Set();
+    }
+
+    // Shows keys from the editor without changing the saved layout; null returns to the layout.
+    internal void Preview(List<TouchBarKey> keys)
+    {
+        lock (sync)
+        {
+            previewKeys = keys == null ? null : TouchBarKey.Copy(keys);
+            ResetTouch();
+        }
+        wake.Set();
+    }
+
+    internal void SetProgram(string name)
+    {
+        lock (sync)
+        {
+            if (String.Equals(program, name, StringComparison.OrdinalIgnoreCase))
+                return;
+            bool before = layout.Apps.ContainsKey(program ?? "");
+            program = name;
+            bool after = layout.Apps.ContainsKey(program ?? "");
+            if (!before && !after)
+                return;
+            if (!touching) ResetTouch();
+        }
+        wake.Set();
+    }
+
+    // After resume from sleep the device may have been re-enumerated: reopen everything.
+    internal void Reconnect()
+    {
+        lock (sync)
+        {
+            reconnect = true;
+            ResetTouch();
+        }
+        wake.Set();
+    }
+
+    private List<TouchBarKey> CurrentKeys()
+    {
+        if (previewKeys != null) return previewKeys;
+        return layout.KeysFor(program, fnHeld || fnLatched);
+    }
+
+    private bool ShowsWidgets()
+    {
+        lock (sync)
+            foreach (TouchBarKey key in shown)
+                if (TouchBarActions.Kind(key.Action) == TouchBarKind.Widget)
+                    return true;
+        return false;
+    }
+
+    private void ResetTouch()
+    {
+        pressed = -1;
+        sliderAction = 0;
+        cancelled = true;
+        repeatTimer.Change(Timeout.Infinite, Timeout.Infinite);
+    }
+
+    private void SetStatus(string text)
+    {
+        Action<string> handler;
+        lock (sync)
+        {
+            if (status == text) return;
+            status = text;
+            handler = StatusChanged;
+        }
+        if (handler != null)
+            try { handler(text); } catch (Exception ex) { Trace.WriteLine(ex); }
+    }
+
+    // ───────────── Touch handling (digitizer thread) ─────────────
+
+    private void Touched(bool down, double position)
+    {
+        Action run = null;
+        lock (sync)
+        {
+            if (!down)
+            {
+                if (touching) run = Release();
+                touching = false;
+            }
+            else if (!touching)
+            {
+                touching = true;
+                run = Begin(position);
+            }
+            else
+                Move(position);
+        }
+        wake.Set();
+        if (run != null)
+            Run(run);
+    }
+
+    private Action Begin(double position)
+    {
+        List<TouchBarKey> keys = shown;
+        int index = TouchBarLayout.KeyAt(keys, position);
+        cancelled = false;
+        fired = false;
+        pressed = -1;
+        if (index < 0) return null;
+        TouchBarKey key = keys[index];
+        switch (TouchBarActions.Kind(key.Action))
+        {
+            case TouchBarKind.Blank:
+            case TouchBarKind.Widget:
+                return null;
+            case TouchBarKind.Slider:
+                pressed = index;
+                sliderAction = key.Action;
+                sliderOrigin = position;
+                sliderStart = sliderLevel = SliderWriter.Read(key.Action);
+                return null;
+            case TouchBarKind.Repeat:
+                pressed = index;
+                fired = true;
+                repeatTimer.Change(RepeatDelay, RepeatInterval);
+                return Fire(key);
+            default:
+                pressed = index;
+                return null;
+        }
+    }
+
+    private void Move(double position)
+    {
+        if (sliderAction != 0)
+        {
+            // Relative drag: the level follows the finger without jumping on the first touch.
+            float level = Math.Max(0, Math.Min(1, sliderStart + (float)(position - sliderOrigin) * 1.6f));
+            if (Math.Abs(level - sliderLevel) >= 0.004f)
+            {
+                sliderLevel = level;
+                sliderWriter.Write(sliderAction, level);
+            }
+            return;
+        }
+        if (pressed < 0 || cancelled) return;
+        double left, right;
+        TouchBarLayout.Span(shown, pressed, out left, out right);
+        double slack = 0.01;
+        if (position < left - slack || position > right + slack)
+        {
+            // Sliding off a key cancels it, as on macOS.
+            cancelled = true;
+            pressed = -1;
+            repeatTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+    }
+
+    private Action Release()
+    {
+        Action run = null;
+        repeatTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        if (sliderAction != 0)
+        {
+            sliderWriter.Write(sliderAction, sliderLevel);
+            sliderAction = 0;
+        }
+        else if (pressed >= 0 && !cancelled && !fired && pressed < shown.Count)
+            run = Fire(shown[pressed]);
+        pressed = -1;
+        return run;
+    }
+
+    private void Repeat()
+    {
+        Action run = null;
+        lock (sync)
+            if (touching && pressed >= 0 && !cancelled && pressed < shown.Count)
+                run = Fire(shown[pressed]);
+        if (run != null) Run(run);
+    }
+
+    // Called under sync; returns the work to run outside the lock.
+    private Action Fire(TouchBarKey key)
+    {
+        int action = key.Action;
+        string argument = key.Argument;
+        if (action == TouchBarActions.FnLayer)
+        {
+            fnLatched = !fnLatched;
+            return null;
+        }
+        bool fromLatchedLayer = fnLatched && !fnHeld;
+        if (fromLatchedLayer && TouchBarActions.Kind(action) != TouchBarKind.Repeat)
+            fnLatched = false;   // the latched function layer is one-shot
+        return delegate { TouchBarActions.Press(action, argument); };
+    }
+
+    private static void Run(Action action)
+    {
+        try { action(); }
+        catch (Exception ex) { Trace.WriteLine("Touch Bar action failed: " + ex.Message); }
+    }
+
+    private void FnChanged(bool held)
+    {
+        lock (sync)
+        {
+            if (fnHeld == held) return;
+            fnHeld = held;
+            if (!touching) ResetTouch();
+        }
+        wake.Set();
+    }
+
+    // ───────────── Rendering (render thread) ─────────────
+
+    private void RenderLoop()
+    {
+        TouchBarFrameChannel channel = null;
+        var frame = new byte[TouchBarDisplay.FrameBytes];
+        using (var bitmap = new Bitmap(TouchBarDisplay.Width, TouchBarDisplay.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+        {
+            while (!disposed)
+            {
+                wake.WaitOne();
+                if (disposed) break;
+                bool reopen, full, partial;
+                List<TouchBarKey> keys;
+                var state = new TouchBarState();
+                lock (sync)
+                {
+                    reopen = reconnect;
+                    reconnect = false;
+                    full = forceFull;
+                    forceFull = false;
+                    partial = layout.PartialUpdates;
+                    keys = TouchBarKey.Copy(CurrentKeys());
+                    shown = keys;
+                    state.Pressed = sliderAction == 0 ? pressed : -1;
+                    state.SliderAction = sliderAction;
+                    state.SliderLevel = sliderLevel;
+                    state.FnLayer = previewKeys == null && (fnHeld || fnLatched);
+                }
+                try
+                {
+                    if (reopen || channel == null)
+                    {
+                        Disconnect(ref channel);
+                        channel = Connect();
+                        if (channel == null) continue;
+                        full = true;
+                    }
+                    using (Graphics g = Graphics.FromImage(bitmap))
+                    {
+                        g.Clear(Color.Black);
+                        TouchBarRenderer.Draw(g, new Rectangle(0, 0, TouchBarDisplay.Width, TouchBarDisplay.Height), keys, state, true);
+                    }
+                    TouchBarDisplay.Encode(bitmap, frame);
+                    channel.Send(frame, partial, full);
+                    SetStatus(input != null ? "Touch Bar active." : "Touch Bar shows the layout. Touch input is unavailable.");
+                }
+                catch (Exception ex)
+                {
+                    Trace.WriteLine("Touch Bar render: " + ex);
+                    Disconnect(ref channel);
+                    SetStatus("Touch Bar update failed: " + ex.Message + " Retrying…");
+                    if (!disposed) retryTimer.Change(RetryDelay, Timeout.Infinite);
+                }
+            }
+            // Keys drawn by a program that is no longer running would not respond: blank the bar.
+            if (channel != null)
+                try { channel.Clear(); } catch (Exception ex) { Trace.WriteLine("Touch Bar clear: " + ex.Message); }
+            Disconnect(ref channel);
+        }
+    }
+
+    private TouchBarFrameChannel Connect()
+    {
+        string path;
+        try { path = TouchBarDisplay.Find(); }
+        catch (Exception ex)
+        {
+            SetStatus(ex.Message);
+            retryTimer.Change(RetryDelay * 4, Timeout.Infinite);
+            return null;
+        }
+        if (path == null)
+        {
+            SetStatus("The Touch Bar display driver is not installed, so the layout is saved but not shown.");
+            retryTimer.Change(RetryDelay * 4, Timeout.Infinite);
+            return null;
+        }
+        var channel = new TouchBarFrameChannel(path);
+        try
+        {
+            if (!TouchBarDisplay.IsWinUsb(path))
+            {
+                var watcher = new TouchBarFnWatcher(path, FnChanged);
+                lock (sync) fnWatcher = watcher;
+            }
+            TouchBarInput opened = null;
+            try { opened = TouchBarInput.Open(Touched); }
+            catch (Exception ex) { Trace.WriteLine("Touch Bar input: " + ex.Message); }
+            lock (sync) input = opened;
+        }
+        catch
+        {
+            channel.Dispose();
+            throw;
+        }
+        return channel;
+    }
+
+    private void Disconnect(ref TouchBarFrameChannel channel)
+    {
+        TouchBarInput oldInput;
+        TouchBarFnWatcher oldWatcher;
+        lock (sync)
+        {
+            oldInput = input;
+            input = null;
+            oldWatcher = fnWatcher;
+            fnWatcher = null;
+            fnHeld = false;
+            touching = false;
+            ResetTouch();
+        }
+        if (oldInput != null) oldInput.Dispose();
+        if (oldWatcher != null) oldWatcher.Dispose();
+        if (channel != null) channel.Dispose();
+        channel = null;
+    }
+
+    internal bool FnSupported
+    {
+        get { lock (sync) return fnWatcher != null && fnWatcher.Supported; }
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        wake.Set();
+        repeatTimer.Dispose();
+        widgetTimer.Dispose();
+        retryTimer.Dispose();
+        if (!renderThread.Join(3000))
+            Trace.WriteLine("Touch Bar renderer did not stop in time.");
+        sliderWriter.Dispose();
+        try { ownership.ReleaseMutex(); } catch (ApplicationException) { }
+        ownership.Dispose();
+    }
+
+    // Applies slider levels on a worker so slow WMI brightness calls never stall touch handling.
+    // Only the latest level is written.
+    private sealed class SliderWriter : IDisposable
+    {
+        private readonly object gate = new object();
+        private int action;
+        private float level;
+        private bool pending, running, closed;
+
+        internal static float Read(int action)
+        {
+            try
+            {
+                return action == TouchBarActions.VolumeSlider ? SystemVolume.Read() : DisplayBrightness.Read() / 100f;
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine("Slider read: " + ex.Message);
+                return 0.5f;
+            }
+        }
+
+        internal void Write(int sliderAction, float value)
+        {
+            lock (gate)
+            {
+                if (closed) return;
+                action = sliderAction;
+                level = value;
+                pending = true;
+                if (running) return;
+                running = true;
+            }
+            ThreadPool.QueueUserWorkItem(delegate { Drain(); });
+        }
+
+        private void Drain()
+        {
+            while (true)
+            {
+                int a;
+                float v;
+                lock (gate)
+                {
+                    if (!pending || closed) { running = false; return; }
+                    pending = false;
+                    a = action;
+                    v = level;
+                }
+                try
+                {
+                    if (a == TouchBarActions.VolumeSlider) SystemVolume.Set(v);
+                    else DisplayBrightness.Set((int)Math.Round(v * 100));
+                }
+                catch (Exception ex) { Trace.WriteLine("Slider write: " + ex.Message); }
+            }
+        }
+
+        public void Dispose() { lock (gate) closed = true; }
+    }
+}
