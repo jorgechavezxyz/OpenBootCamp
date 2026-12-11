@@ -1,0 +1,185 @@
+﻿; openbootcamp installer (Inno Setup 6.7+). Build: ISCC.exe openbootcamp.iss
+; Output: outputs\dist\openbootcamp-setup-<version>.exe
+
+#define AppName "openbootcamp"
+#define AppVersion "0.1.0"
+#define AppExe "openbootcamp.exe"
+#define Root ".."
+#define Out "..\.."
+
+; Macs Fan Control (official CrystalIdea release on GitHub). Its signed SMC driver is what lets
+; openbootcamp write the battery charge limit. Pinned by SHA-256: a changed file is never run.
+#define MfcUrl "https://github.com/crystalidea/macs-fan-control/releases/download/v1.5.23/macsfancontrol_setup.exe"
+#define MfcHash "8f9d61baf2f9d151efee5c1811358214059109acb9d81ffe1f1d3d508391d275"
+; PawnIO (official signed driver) for fans and CPU power limits.
+#define PawnUrl "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
+#define PawnHash "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
+
+[Setup]
+AppId={{6F1B4E2A-0B5C-4D8E-9A7F-2C3D4E5F6A7B}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppPublisher=openbootcamp
+AppPublisherURL=https://github.com/
+DefaultDirName={autopf}\{#AppName}
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+OutputDir={#Out}\dist
+OutputBaseFilename=openbootcamp-setup-{#AppVersion}
+SetupIconFile={#Root}\branding\openbootcamp.ico
+UninstallDisplayIcon={app}\{#AppExe}
+WizardStyle=modern
+Compression=lzma2
+SolidCompression=yes
+CloseApplications=yes
+LicenseFile={#Root}\LICENSE.txt
+
+[Files]
+Source: "{#Out}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Out}\IntelMSR.bin"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Root}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Root}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
+
+[Tasks]
+Name: "touchbar"; Description: "Set up the Touch Bar with Windows' built-in drivers (custom layouts, Fn keys, lock screen)"
+Name: "pawnio"; Description: "Install PawnIO (signed driver for fan control and CPU power limits)"
+Name: "mfc"; Description: "Install Macs Fan Control as a hidden component (needed only for the battery charge limit)"; Flags: unchecked
+Name: "startup"; Description: "Start openbootcamp in the tray when I sign in"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExe}"" --tray"; Tasks: startup; Flags: uninsdeletevalue
+
+[Run]
+Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-setup"; StatusMsg: "Setting up the Touch Barâ€¦"; Tasks: touchbar; Flags: waituntilterminated
+; The background service (power limits, charge limit, lock-screen Touch Bar) is always installed.
+Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-service-setup"; StatusMsg: "Installing the openbootcamp serviceâ€¦"; Flags: waituntilterminated
+Filename: "{app}\{#AppExe}"; Parameters: "--tray"; Description: "Start openbootcamp"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[UninstallRun]
+Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-restore"; RunOnceId: "RestoreTouchBar"; Flags: waituntilterminated
+
+[Code]
+var
+  DownloadPage: TDownloadWizardPage;
+
+procedure InitializeWizard;
+begin
+  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), 'Downloading drivers from their official releasesâ€¦', nil);
+end;
+
+function TaskDescriptionNote(): String;
+begin
+  Result := '';
+end;
+
+procedure RunOrWarn(const FileName, Params, What: String);
+var
+  Code: Integer;
+begin
+  if not Exec(FileName, Params, '', SW_SHOW, ewWaitUntilTerminated, Code) then
+    MsgBox(What + ' could not be started: ' + SysErrorMessage(Code), mbError, MB_OK)
+  else if (Code <> 0) and (Code <> 3010) then
+    Log(What + ' exited with code ' + IntToStr(Code));
+end;
+
+procedure KillProcess(const Name: String);
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM ' + Name, '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+// Macs Fan Control is installed only for its SMC driver: remove its shortcuts, never let the
+// app run (its own fan control would fight openbootcamp's), keep it listed in Settings > Apps.
+procedure HideMacsFanControl;
+var
+  Code: Integer;
+begin
+  KillProcess('MacsFanControl.exe');
+  DelTree(ExpandConstant('{commonprograms}\Macs Fan Control'), True, True, True);
+  DelTree(ExpandConstant('{userprograms}\Macs Fan Control'), True, True, True);
+  DeleteFile(ExpandConstant('{commondesktop}\MacsFanControl.lnk'));
+  DeleteFile(ExpandConstant('{userdesktop}\MacsFanControl.lnk'));
+  RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MacsFanControl');
+  RegDeleteValue(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MacsFanControl');
+  // The driver service is demand-start; openbootcamp starts it when it needs it.
+  Exec(ExpandConstant('{sys}\sc.exe'), 'config AppleSMC start= demand', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = wpReady) and (WizardIsTaskSelected('mfc') or WizardIsTaskSelected('pawnio')) then
+  begin
+    DownloadPage.Clear;
+    if WizardIsTaskSelected('pawnio') then
+      DownloadPage.Add('{#PawnUrl}', 'PawnIO_setup.exe', '{#PawnHash}');
+    if WizardIsTaskSelected('mfc') then
+      DownloadPage.Add('{#MfcUrl}', 'macsfancontrol_setup.exe', '{#MfcHash}');
+    DownloadPage.Show;
+    try
+      try
+        DownloadPage.Download;   // verifies each SHA-256; a mismatch raises and nothing is run
+      except
+        if DownloadPage.AbortedByUser then
+          Result := False
+        else
+          Result := MsgBox('A driver download failed or did not match its expected checksum:' + #13#10#13#10 +
+            GetExceptionMessage + #13#10#13#10 + 'Continue without it?', mbError, MB_YESNO) = IDYES;
+      end;
+    finally
+      DownloadPage.Hide;
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+begin
+  if CurStep = ssInstall then
+    // Stop the old service so openbootcamp.exe can be replaced.
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if CurStep = ssPostInstall then
+  begin
+    if WizardIsTaskSelected('pawnio') and FileExists(ExpandConstant('{tmp}\PawnIO_setup.exe')) then
+      RunOrWarn(ExpandConstant('{tmp}\PawnIO_setup.exe'), '', 'The PawnIO installer');
+    if WizardIsTaskSelected('mfc') and FileExists(ExpandConstant('{tmp}\macsfancontrol_setup.exe')) then
+    begin
+      // A loaded driver can't be replaced; stop it first.
+      Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      KillProcess('MacsFanControl.exe');
+      RunOrWarn(ExpandConstant('{tmp}\macsfancontrol_setup.exe'),
+        '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /TASKS=""', 'The Macs Fan Control installer');
+      Sleep(2000);
+      HideMacsFanControl;
+    end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
+  Uninstaller: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{sys}\sc.exe'), 'delete T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Uninstaller := ExpandConstant('{commonpf32}\Macs Fan Control\unins000.exe');
+    if FileExists(Uninstaller) and (MsgBox('Also remove Macs Fan Control? openbootcamp installed it only to set the battery charge limit.',
+      mbConfirmation, MB_YESNO) = IDYES) then
+    begin
+      Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    end;
+  end;
+end;
+

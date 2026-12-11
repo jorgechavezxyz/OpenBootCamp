@@ -25,7 +25,31 @@ internal static class TouchBarDisplay
 
     internal static string Find()
     {
-        return FindInterface(Interface) ?? FindInterface(TouchBarWinUsb.Interface);
+        return FindInterface(Interface) ?? TouchBarSerial.Find() ?? FindInterface(TouchBarWinUsb.Interface);
+    }
+
+    // True for the DFRDisplayKm interface, which also offers clear and Fn-key IOCTLs.
+    internal static bool IsKernelDriver(string path)
+    {
+        return path.EndsWith(Interface.ToString("B"), StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Every present interface of a class.
+    internal static string[] FindInterfaces(Guid id)
+    {
+        uint result;
+        do
+        {
+            uint length;
+            result = CM_Get_Device_Interface_List_Size(out length, ref id, null, 0);
+            if (result != 0)
+                break;
+            var paths = new char[length];
+            result = CM_Get_Device_Interface_List(ref id, null, paths, length, 0);
+            if (result == 0)
+                return new string(paths).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+        } while (result == BufferSmall);
+        throw new InvalidOperationException("Windows device discovery error 0x" + result.ToString("X") + ".");
     }
 
     internal static bool IsWinUsb(string path)
@@ -161,6 +185,7 @@ internal sealed class TouchBarFrameChannel : IDisposable
     private readonly string path;
     private readonly bool winUsb;
     private SafeFileHandle device;
+    private TouchBarSerial serial;
     private readonly byte[] last = new byte[TouchBarDisplay.FrameBytes];
     private readonly byte[] region = new byte[TouchBarDisplay.FrameBytes];
     private bool haveLast;
@@ -170,7 +195,9 @@ internal sealed class TouchBarFrameChannel : IDisposable
     {
         this.path = path;
         winUsb = TouchBarDisplay.IsWinUsb(path);
-        if (!winUsb)
+        if (TouchBarSerial.IsSerial(path))
+            serial = new TouchBarSerial(path);
+        else if (!winUsb)
             device = TouchBarDisplay.Open(path, TouchBarDisplay.GenericWrite);
     }
 
@@ -191,7 +218,12 @@ internal sealed class TouchBarFrameChannel : IDisposable
                 if (!SameColumn(frame, x)) { lastColumn = x; break; }
             if (lastColumn < first) lastColumn = first;
         }
-        if (winUsb)
+        if (serial != null)
+        {
+            if (!(partial && haveLast && !force)) { first = 0; lastColumn = TouchBarDisplay.Width - 1; }
+            serial.Send(frame, first, lastColumn - first + 1);
+        }
+        else if (winUsb)
         {
             TouchBarWinUsb.Send(path, frame);
             first = 0;
@@ -227,7 +259,8 @@ internal sealed class TouchBarFrameChannel : IDisposable
     internal void Clear()
     {
         haveLast = false;
-        if (winUsb) TouchBarWinUsb.Send(path, null);
+        if (serial != null) serial.Clear();
+        else if (winUsb) TouchBarWinUsb.Send(path, null);
         else TouchBarDisplay.Control(device, TouchBarDisplay.ClearFrame, null, 0);
     }
 
@@ -235,6 +268,8 @@ internal sealed class TouchBarFrameChannel : IDisposable
     {
         if (device != null) device.Dispose();
         device = null;
+        if (serial != null) serial.Dispose();
+        serial = null;
     }
 }
 

@@ -381,7 +381,7 @@ internal static class TouchBarRenderer
                     continue;
                 }
                 if (kind != TouchBarKind.Widget)
-                    Theme.FillRound(g, pressed ? KeyPressed : highlight ? Theme.TileHover : KeyFill, key, radius);
+                    DrawKey(g, key, radius, pressed, highlight, k);
                 DrawContent(g, key, item, font, hardware);
             }
             if (!hardware && state != null && state.InsertBefore >= 0 && keys.Count > 0)
@@ -393,9 +393,69 @@ internal static class TouchBarRenderer
         }
     }
 
+    // A key cap: soft vertical shading, a hairline highlight along the top, brighter while pressed.
+    private static void DrawKey(Graphics g, RectangleF key, float radius, bool pressed, bool highlight, float k)
+    {
+        Color top = pressed ? Color.FromArgb(128, 128, 132) : highlight ? Color.FromArgb(78, 78, 82) : Color.FromArgb(62, 62, 66);
+        Color bottom = pressed ? Color.FromArgb(104, 104, 108) : highlight ? Color.FromArgb(60, 60, 64) : Color.FromArgb(44, 44, 47);
+        using (GraphicsPath path = RoundPath(key, radius))
+        {
+            using (var brush = new LinearGradientBrush(new RectangleF(key.X, key.Y - 1, key.Width, key.Height + 2), top, bottom, LinearGradientMode.Vertical))
+                g.FillPath(brush, path);
+            using (var pen = new Pen(Color.FromArgb(pressed ? 70 : 34, 255, 255, 255), Math.Max(1, k)))
+            {
+                g.SetClip(new RectangleF(key.X, key.Y, key.Width, key.Height * 0.5f));
+                g.DrawPath(pen, path);
+                g.ResetClip();
+            }
+        }
+    }
+
+    private static GraphicsPath RoundPath(RectangleF r, float radius)
+    {
+        float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+        var p = new GraphicsPath();
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    // Battery widget: a small cell that fills with the charge, green while charging, red when low.
+    private static void DrawBattery(Graphics g, RectangleF key, Font font)
+    {
+        PowerStatus status = SystemInformation.PowerStatus;
+        if (status.BatteryChargeStatus == BatteryChargeStatus.NoSystemBattery || status.BatteryLifePercent > 1)
+        {
+            TextRenderer.DrawText(g, "—", font, Rectangle.Round(key), Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
+        float level = status.BatteryLifePercent;
+        bool charging = status.PowerLineStatus == PowerLineStatus.Online;
+        string text = ((int)Math.Round(level * 100)).ToString(CultureInfo.CurrentCulture) + "%";
+        Size measured = TextRenderer.MeasureText(g, text, font, Size.Empty, TextFormatFlags.NoPadding);
+        float h = key.Height * 0.4f, w = h * 2.1f, gap = key.Height * 0.18f;
+        float total = w + h * 0.18f + gap + measured.Width;
+        float left = key.Left + Math.Max(0, (key.Width - total) / 2), cy = key.Top + key.Height / 2;
+        var body = new RectangleF(left, cy - h / 2, w, h);
+        float line = Math.Max(1.5f, h * 0.09f);
+        Theme.DrawRound(g, Color.FromArgb(220, 255, 255, 255), line, body, h * 0.22f);
+        using (var nub = new SolidBrush(Color.FromArgb(220, 255, 255, 255)))
+            g.FillRectangle(nub, body.Right + line * 0.5f, cy - h * 0.18f, h * 0.14f, h * 0.36f);
+        Color fill = charging ? Color.FromArgb(52, 199, 89) : level <= 0.2f ? Color.FromArgb(255, 69, 58) : Color.White;
+        float pad = line * 1.6f;
+        var inner = new RectangleF(body.X + pad, body.Y + pad, Math.Max(0.5f, (body.Width - 2 * pad) * level), body.Height - 2 * pad);
+        Theme.FillRound(g, fill, inner, h * 0.12f);
+        TextRenderer.DrawText(g, text, font, Rectangle.Round(new RectangleF(body.Right + h * 0.18f + gap, key.Top, measured.Width + 4, key.Height)), Color.White,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+    }
+
     private static void DrawContent(Graphics g, RectangleF key, TouchBarKey item, Font font, bool hardware)
     {
         int action = item.Action;
+        if (action == TouchBarActions.Battery) { DrawBattery(g, key, font); return; }
         string text = null;
         if (action == TouchBarActions.Clock)
             text = DateTime.Now.ToString("t", CultureInfo.CurrentCulture);
@@ -452,8 +512,12 @@ internal static class TouchBarRenderer
         Theme.FillRound(g, Color.White, fill, trackHeight / 2);
         float knob = h * 0.58f;
         float kx = track.Left + track.Width * level;
+        using (var shadow = new SolidBrush(Color.FromArgb(90, 0, 0, 0)))
+            g.FillEllipse(shadow, kx - knob / 2 - 1, cy - knob / 2 + 2 * k, knob + 2, knob + 2);
         using (var brush = new SolidBrush(Color.White))
             g.FillEllipse(brush, kx - knob / 2, cy - knob / 2, knob, knob);
+        using (var ring = new Pen(Color.FromArgb(150, 150, 155), Math.Max(1, 1.5f * k)))
+            g.DrawEllipse(ring, kx - knob / 2, cy - knob / 2, knob, knob);
         using (var font = new Font("Segoe UI Semibold", h * (hardware ? 0.36f : 0.3f), GraphicsUnit.Pixel))
             TextRenderer.DrawText(g, ((int)Math.Round(level * 100)).ToString(CultureInfo.CurrentCulture) + "%", font,
                 Rectangle.Round(new RectangleF(trackRight + 8 * k, bounds.Top, bounds.Right - trackRight - 12 * k, h)), Color.White,

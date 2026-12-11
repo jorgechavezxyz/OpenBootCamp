@@ -265,7 +265,7 @@ internal sealed partial class ControlPanel
         if (touchBarHost != null) return null;
         touchBarHost = TouchBarHost.Start(touchBarLayout);
         if (touchBarHost == null)
-            return "Another T2 Control window is driving the Touch Bar.";
+            return "Another openbootcamp window is driving the Touch Bar.";
         if (foregroundHook == IntPtr.Zero)
         {
             foregroundProc = ForegroundChanged;
@@ -286,7 +286,7 @@ internal sealed partial class ControlPanel
             catch (ArgumentException) { }
             catch (InvalidOperationException) { }
         else if (pid == (uint)Process.GetCurrentProcess().Id)
-            return;   // keep the previous program's layer while T2 Control itself is in front
+            return;   // keep the previous program's layer while openbootcamp itself is in front
         touchBarHost.SetProgram(name);
     }
 
@@ -316,7 +316,7 @@ internal sealed partial class ControlPanel
         string loadError = touchBarLoadError;
         touchBarLoadError = null;
 
-        using (Form dialog = Theme.NewWindow("T2 Control — Touch Bar Customization", 760, 724))
+        using (Form dialog = Theme.NewWindow("openbootcamp — Touch Bar Customization", 760, 724))
         {
             const int M = 20, W = 720;
             TouchBarLayout edit = touchBarLayout.Clone();
@@ -634,8 +634,27 @@ internal sealed partial class ControlPanel
                 try
                 {
                     string path = await Task.Run(() => TouchBarDisplay.Find());
-                    if (path == null && touchBarHost == null)
-                        problem = "Layout saved. The Touch Bar display driver is not installed, so the Touch Bar was not updated.";
+                    if (path == null && touchBarHost == null && !preview)
+                    {
+                        if (MessageBox.Show(dialog, "The Touch Bar can show this layout using drivers built into Windows (no Test Mode or extra driver needed). "
+                                + "This switches the Touch Bar from Apple's driver and asks for administrator permission.\n\nSet up the Touch Bar display now?",
+                                "Touch Bar display", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                        {
+                            status.Text = "Setting up the Touch Bar display…";
+                            string error = await Task.Run(() => TouchBarDriverSetup.Launch(true));
+                            if (error != null) problem = "Layout saved. " + error;
+                            else
+                            {
+                                for (int i = 0; i < 20 && path == null; i++) { await Task.Delay(500); path = await Task.Run(() => TouchBarDisplay.Find()); }
+                                if (path == null) problem = "Layout saved. The Touch Bar display did not appear after setup.";
+                                // Start with sign-in so the layout appears as soon as possible after login.
+                                try { using (var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) run.SetValue("openbootcamp", "\"" + Application.ExecutablePath + "\" --tray"); }
+                                catch (Exception ex) { TouchBarLog.Write("Start on login: " + ex.Message); }
+                            }
+                        }
+                        else
+                            problem = "Layout saved. The Touch Bar display is not set up, so the Touch Bar was not updated.";
+                    }
                 }
                 catch (Exception ex) { problem = "Layout saved. " + ex.Message; }
                 if (status.IsDisposed) return;
@@ -653,7 +672,7 @@ internal sealed partial class ControlPanel
                     try
                     {
                         if (!status.IsDisposed && status.IsHandleCreated)
-                            status.BeginInvoke((Action)delegate { if (!status.IsDisposed && text.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0) status.Text = text; });
+                            status.BeginInvoke((Action)delegate { if (!status.IsDisposed && text.StartsWith("Touch Bar", StringComparison.Ordinal)) status.Text = text; });
                     }
                     catch (InvalidOperationException) { }
                 };
@@ -692,7 +711,7 @@ internal sealed partial class ControlPanel
                     if (String.IsNullOrEmpty(key.Label)) key.Label = combo;
                     return true;
                 }
-                status.Text = "\"" + combo + "\" is not a key combination T2 Control understands.";
+                status.Text = "\"" + combo + "\" is not a key combination openbootcamp understands.";
                 initial = combo;
             }
         }

@@ -5,3 +5,6 @@ obj/
 *.lock
 .vs/
 
+*.zip
+*.bin
+/dist/

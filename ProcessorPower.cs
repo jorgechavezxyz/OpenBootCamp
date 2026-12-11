@@ -112,6 +112,37 @@ internal sealed class ProcessorPower
         catch (Win32Exception ex) { failures.Add(ex.Message); }
     }
 
+    // "Processor performance boost mode": 0 disabled, 1 enabled, 2 aggressive. Written for AC and battery.
+    private static readonly Guid BoostMode = new Guid("be337238-0d82-4146-a960-4f3749d470c7");
+
+    internal static uint ReadBoost()
+    {
+        IntPtr pointer;
+        Check(PowerGetActiveScheme(IntPtr.Zero, out pointer), "Read active power plan");
+        Guid plan;
+        try { plan = (Guid)Marshal.PtrToStructure(pointer, typeof(Guid)); }
+        finally { LocalFree(pointer); }
+        Guid group = ProcessorGroup, setting = BoostMode;
+        uint value;
+        Check(SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline
+            ? PowerReadDCValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, out value)
+            : PowerReadACValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, out value), "Read boost mode");
+        return value;
+    }
+
+    internal static void SetBoost(uint mode)
+    {
+        IntPtr pointer;
+        Check(PowerGetActiveScheme(IntPtr.Zero, out pointer), "Read active power plan");
+        Guid plan;
+        try { plan = (Guid)Marshal.PtrToStructure(pointer, typeof(Guid)); }
+        finally { LocalFree(pointer); }
+        Guid group = ProcessorGroup, setting = BoostMode;
+        Check(PowerWriteACValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, mode), "Set boost mode");
+        Check(PowerWriteDCValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, mode), "Set boost mode");
+        Check(PowerSetActiveScheme(IntPtr.Zero, ref plan), "Activate power plan");
+    }
+
     private static void Write(Guid plan, bool onAc, uint value)
     {
         Guid group = ProcessorGroup;

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -19,10 +19,10 @@ internal sealed partial class ControlPanel : Form
     private static readonly Color Muted = Theme.Muted;
     static ControlPanel() { Theme.EnableDpiAwareness(); EmbeddedDependencies.Register(); }
 
-    private const int Margin_ = 24;
-    private const int ContentWidth = 632;
+    private const int Margin_ = 16;
+    private const int ContentWidth = 372;
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValue = "T2 Control";
+    private const string RunValue = "openbootcamp";
 
     // Power modes write the "maximum processor state" of the active Windows power plan
     // (plugged in, on battery). 99 % or lower keeps Turbo Boost off.
@@ -54,12 +54,11 @@ internal sealed partial class ControlPanel : Form
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "T2 Control", "FanCurves.txt");
 
     private Header powerHeader, fanHeader, cpuHeader, batteryHeader;
-    private readonly Tile[] modeTiles = new Tile[5];
+    private readonly Tile[] modeTiles = new Tile[4];
     private readonly Tile[] fanTiles = new Tile[3];
     private Caption fanStatus, cpuValue, touchValue, batteryDetail, status;
     private FlatButton coolingButton;
     private Slider cpuSlider, touchSlider;
-    private Check autoRefresh, startOnLogin;
     private Timer refreshTimer;
 
     internal static int[] DefaultCurve()
@@ -73,6 +72,16 @@ internal sealed partial class ControlPanel : Form
         if (args.Length > 0 && args[0] == "--fan-boost-worker")
         {
             Environment.ExitCode = FanBoostWorker.Run(args);
+            return;
+        }
+        if (args.Length > 0 && args[0] == "--touch-bar-service")
+        {
+            System.ServiceProcess.ServiceBase.Run(new TouchBarService());
+            return;
+        }
+        if (args.Length > 0 && (args[0] == "--touch-bar-setup" || args[0] == "--touch-bar-restore" || args[0] == "--touch-bar-fn-setup" || args[0] == "--touch-bar-service-setup"))
+        {
+            Environment.ExitCode = TouchBarDriverSetup.RunElevated(args[0] == "--touch-bar-setup" ? "install" : args[0] == "--touch-bar-fn-setup" ? "fn" : args[0] == "--touch-bar-service-setup" ? "service" : "restore");
             return;
         }
         Application.EnableVisualStyles();
@@ -106,7 +115,8 @@ internal sealed partial class ControlPanel : Form
         this.preview = preview;
         coolingSupported = String.Equals(manufacturer, "Apple Inc.", StringComparison.OrdinalIgnoreCase)
             && String.Equals(model, "MacBookPro15,2", StringComparison.OrdinalIgnoreCase);
-        Text = "T2 Control — " + FriendlyModel(model);
+        Text = "openbootcamp — " + FriendlyModel(model);
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         AutoScaleMode = AutoScaleMode.None;
@@ -156,75 +166,107 @@ internal sealed partial class ControlPanel : Form
         return y + 14;
     }
 
+    private Header touchHeader;
+    private FlatButton touchSetup;
+    private bool quitting;
+
+    private static Header SmallHeader(string glyph, string title)
+    {
+        var h = new Header(glyph, title) { DetailSize = 9.5f };
+        h.Font = new Font("Segoe UI Semibold", 11f);
+        return h;
+    }
+
+    private static Tile SmallTile(string glyph, string caption)
+    {
+        var t = new Tile(glyph, caption) { GlyphSize = 17 };
+        t.Font = new Font("Segoe UI", 9f);
+        return t;
+    }
+
+    private static FlatButton SmallButton(string glyph, string caption)
+    {
+        var b = new FlatButton(glyph, caption);
+        b.Font = new Font("Segoe UI", 9.5f);
+        return b;
+    }
+
+    // Compact tray panel (about 400 x 600 at 100 % scale), in the spirit of G-Helper.
     private int BuildMain(Panel body)
     {
         const int M = Margin_, W = ContentWidth;
-        int y = 18;
+        int y = 12;
 
         // Power mode
-        powerHeader = Place(body, new Header("", "Power Mode: —"), M, y, W, 30);
-        y += 40;
-        string[] modeGlyphs = { "", "", "", "", "" };
+        powerHeader = Place(body, SmallHeader("\uE7F8", "Power: —"), M, y, W, 26);
+        y += 30;
+        string[] modeGlyphs = { "\uE708", "\uEC49", "\uE945", "\uE713" };
+        string[] modeShort = { "Quiet", "Balanced", "Turbo", "Custom" };
         for (int i = 0; i < modeTiles.Length; i++)
         {
             int mode = i;
-            int x = M + i * (W + 10) / 5;
-            modeTiles[i] = Place(body, new Tile(modeGlyphs[i], ModeNames[i]), x, y, (W + 10) / 5 - 10, 88);
+            int x = M + i * (W + 6) / 4;
+            modeTiles[i] = Place(body, SmallTile(modeGlyphs[i], modeShort[i]), x, y, (W + 6) / 4 - 6, 56);
             modeTiles[i].Click += async delegate { await SelectPowerMode(mode); };
         }
-        y += 88 + 22;
+        y += 56 + 12;
 
         // Fans
-        fanHeader = Place(body, new Header("", "Fan Mode: Auto"), M, y, W, 30);
-        y += 40;
-        string[] fanGlyphs = { "", "", "" };
+        fanHeader = Place(body, SmallHeader("\uE9CA", "Fans: Auto"), M, y, W, 26);
+        y += 30;
+        string[] fanGlyphs = { "\uE7E8", "\uE945", "\uE9D2" };
         for (int i = 0; i < fanTiles.Length; i++)
         {
             int mode = i;
-            int x = M + i * (W + 10) / 3;
-            fanTiles[i] = Place(body, new Tile(fanGlyphs[i], FanModeNames[i]), x, y, (W + 10) / 3 - 10, 80);
+            int x = M + i * (W + 6) / 3;
+            fanTiles[i] = Place(body, SmallTile(fanGlyphs[i], FanModeNames[i]), x, y, (W + 6) / 3 - 6, 50);
             fanTiles[i].Click += async delegate { await SelectFanMode(mode); };
         }
         fanTiles[0].Selected = true;
-        y += 80 + 10;
-        fanStatus = Place(body, new Caption("", 10, Theme.Muted), M, y, W - 262, 36);
-        coolingButton = Place(body, new FlatButton("", "Set up cooling"), M + W - 254, y, 140, 36);
+        y += 50 + 6;
+        fanStatus = Place(body, new Caption("", 8.5f, Theme.Muted), M, y, W - 212, 30);
+        coolingButton = Place(body, SmallButton("\uE72C", "Set up"), M + W - 206, y, 120, 30);
         coolingButton.Click += async delegate { await CoolingButtonClicked(); };
-        var curves = Place(body, new FlatButton("", "Curves"), M + W - 106, y, 106, 36);
+        var curves = Place(body, SmallButton("\uE9D2", "Curves"), M + W - 80, y, 80, 30);
         curves.Click += delegate { ShowFansAndPower(); };
-        y += 36 + 16;
+        y += 30 + 10;
         y = Divider(body, y);
 
         // CPU limit
-        cpuHeader = Place(body, new Header("", "CPU Power Limit"), M, y, W, 30);
-        y += 38;
-        cpuSlider = Place(body, new Slider { Minimum = 5, Maximum = 100, Value = 100, AccessibleName = "Maximum processor state" }, M - 4, y, W - 70, 28);
-        cpuValue = Place(body, new Caption("— %", 12), M + W - 62, y - 2, 62, 32);
+        cpuHeader = Place(body, SmallHeader("\uE9D9", "CPU Power"), M, y, W, 26);
+        y += 28;
+        cpuSlider = Place(body, new Slider { Minimum = PowerPresets.MinWatts, Maximum = 64, Value = 28, AccessibleName = "Sustained CPU power limit" }, M - 4, y, W - 50, 26);
+        cpuValue = Place(body, new Caption("— %", 10.5f), M + W - 48, y - 2, 48, 30);
         cpuValue.TextAlign = ContentAlignment.MiddleRight;
-        cpuSlider.ValueChanged += delegate { cpuValue.Text = cpuSlider.Value + " %"; };
+        cpuSlider.ValueChanged += delegate { cpuValue.Text = cpuSlider.Value + " W"; };
         cpuSlider.Committed += async delegate { await ApplyCpuSlider(); };
-        y += 32;
-        Place(body, new Caption("Maximum processor state for the current power source. 99 % or lower turns Turbo Boost off.", 9.5f, Theme.Muted), M, y, W, 24);
-        y += 24 + 12;
+        y += 30 + 6;
+        boostCheck = Place(body, new Check("Turbo Boost (CPU above base clock)") { Font = new Font("Segoe UI", 9.5f) }, M, y - 4, W, 28);
+        boostCheck.CheckedChanged += delegate { BoostToggled(); };
+        y += 28;
         y = Divider(body, y);
 
         // Touch Bar
-        Place(body, new Header("", "Touch Bar"), M, y, W, 30);
-        y += 36;
-        touchValue = Place(body, new Caption("Brightness: —", 10.5f), M, y, 300, 26);
-        var customize = Place(body, new FlatButton("", "Customize"), M + W - 186, y + 6, 186, 42);
-        customize.Click += delegate { ShowTouchBarCustomizer(); };
-        touchSlider = Place(body, new Slider { Minimum = 0, Maximum = 2, Step = 1, Value = 2, AccessibleName = "Touch Bar brightness" }, M - 4, y + 28, W - 230, 30);
-        touchSlider.ValueChanged += delegate { touchValue.Text = "Brightness: " + TouchBarLevels[touchSlider.Value]; };
+        touchHeader = Place(body, SmallHeader("\uE765", "Touch Bar"), M, y, W, 26);
+        y += 28;
+        touchValue = Place(body, new Caption("Backlight: —", 9.5f), M, y, 110, 26);
+        touchSlider = Place(body, new Slider { Minimum = 0, Maximum = 2, Step = 1, Value = 2, AccessibleName = "Touch Bar brightness" }, M + 106, y, W - 106, 26);
+        touchSlider.ValueChanged += delegate { touchValue.Text = "Backlight: " + TouchBarLevels[touchSlider.Value]; };
         touchSlider.Committed += async delegate { await ApplyTouchBarBrightness(); };
-        y += 66 + 10;
+        y += 30;
+        var customize = Place(body, SmallButton("\uE8A7", "Customize"), M, y, (W - 6) / 2, 32);
+        customize.Click += delegate { ShowTouchBarCustomizer(); };
+        touchSetup = Place(body, SmallButton("\uE90F", "Set up"), M + (W + 6) / 2, y, (W - 6) / 2, 32);
+        touchSetup.Enabled = !preview;
+        touchSetup.Click += async delegate { await TouchBarSetupClicked(); };
+        y += 32 + 10;
         y = Divider(body, y);
 
         // Battery
-        batteryHeader = Place(body, new Header("", "Battery"), M, y, W, 30);
-        y += 36;
-        batteryDetail = Place(body, new Caption("Reading battery health…", 10.5f, Theme.Muted), M, y, W - 200, 36);
-        var limit = Place(body, new FlatButton("", "Charge limit"), M + W - 186, y, 186, 36);
+        batteryHeader = Place(body, SmallHeader("\uE83F", "Battery"), M, y, W, 26);
+        y += 28;
+        batteryDetail = Place(body, new Caption("Reading battery health…", 9f, Theme.Muted), M, y, W - 128, 30);
+        var limit = Place(body, SmallButton("\uE72E", "Charge limit"), M + W - 122, y, 122, 30);
         limit.Enabled = !preview && coolingSupported;
         limit.Click += async delegate
         {
@@ -232,43 +274,109 @@ internal sealed partial class ControlPanel : Form
             try { await ShowChargeLimit(); }
             finally { if (!limit.IsDisposed) limit.Enabled = true; }
         };
-        y += 36 + 14;
-        y = Divider(body, y);
+        y += 30 + 8;
 
-        // Other
-        Place(body, new Header("", "Other"), M, y, W, 30);
-        y += 36;
-        autoRefresh = Place(body, new Check("Auto-refresh fan readings"), M, y, W, 30);
-        autoRefresh.Checked = autoRefreshCooling;
-        autoRefresh.CheckedChanged += delegate { autoRefreshCooling = autoRefresh.Checked; };
-        y += 34;
-        startOnLogin = Place(body, new Check("Start T2 Control on login"), M, y, W, 30);
-        startOnLogin.Checked = StartsOnLogin();
-        startOnLogin.Enabled = !preview;
-        startOnLogin.CheckedChanged += delegate { SetStartOnLogin(startOnLogin.Checked); };
-        y += 36;
-        status = Place(body, new Caption("", 10, Theme.Muted), M, y, W, 40);
+        status = Place(body, new Caption("", 8.5f, Theme.Muted), M, y, W, 32);
         status.TextAlign = ContentAlignment.TopLeft;
-        y += 44;
+        y += 34;
 
-        // Footer
-        string[] glyphs = { "", "", "" };
-        string[] names = { "About", "Tools", "Quit" };
-        var footer = new FlatButton[3];
-        for (int i = 0; i < 3; i++)
-            footer[i] = Place(body, new FlatButton(glyphs[i], names[i]), M + i * (W + 12) / 3, y, (W + 12) / 3 - 12, 44);
-        footer[0].Click += delegate { ShowAbout(); };
+        // Footer: settings menu, tools, about, quit
+        string[] glyphs = { "\uE713", "\uE90F", "\uE946", "\uE7E8" };
+        string[] names = { "Settings", "Tools", "About", "Quit" };
+        var footer = new FlatButton[4];
+        for (int i = 0; i < 4; i++)
+            footer[i] = Place(body, SmallButton(glyphs[i], names[i]), M + i * (W + 6) / 4, y, (W + 6) / 4 - 6, 32);
+        footer[0].Click += delegate { ShowSettingsMenu(footer[0]); };
         footer[1].Click += delegate { ShowTools(); };
-        footer[2].Click += delegate { Close(); };
-        y += 44 + 20;
+        footer[2].Click += delegate { ShowAbout(); };
+        footer[3].Click += delegate { Quit(); };
+        y += 32 + 12;
 
         refreshTimer = new Timer { Interval = 3000 };
         refreshTimer.Tick += async delegate
         {
+            if (Visible && !preview) await RefreshTdp();
             if (autoRefreshCooling && Visible && coolingReady && !readingFans && fanControlStop == null)
                 await RefreshCooling(false);
         };
         return y;
+    }
+
+    private void ShowSettingsMenu(Control anchor)
+    {
+        var menu = new ContextMenuStrip();
+        var login = new ToolStripMenuItem("Start openbootcamp on login") { Checked = StartsOnLogin(), Enabled = !preview };
+        login.Click += delegate { SetStartOnLogin(!login.Checked); };
+        var refresh = new ToolStripMenuItem("Auto-refresh fan readings") { Checked = autoRefreshCooling };
+        refresh.Click += delegate { autoRefreshCooling = !autoRefreshCooling; };
+        menu.Items.Add(login);
+        menu.Items.Add(refresh);
+        menu.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    private void Quit()
+    {
+        quitting = true;
+        Close();
+    }
+
+    // ───────────────────────────── Touch Bar driver status ─────────────────────────────
+
+    private string touchBarPath;
+
+    private async Task UpdateTouchBarStatus()
+    {
+        if (preview) { touchHeader.SetDetail("Preview"); return; }
+        string path = null;
+        try { path = await Task.Run(() => TouchBarDisplay.Find()); }
+        catch (Exception ex) { Trace.WriteLine("Touch Bar discovery: " + ex.Message); }
+        touchBarPath = path;
+        if (touchHeader.IsDisposed) return;
+        if (path == null)
+        {
+            touchHeader.SetDetail("Apple driver · not customizable");
+            touchSetup.Text = "Set up";
+        }
+        else
+        {
+            touchHeader.SetDetail(TouchBarSerial.IsSerial(path) ? "Windows drivers · active"
+                : TouchBarDisplay.IsKernelDriver(path) ? "DFRDisplayKm · active" : "WinUSB · active");
+            touchSetup.Text = "Restore Apple";
+        }
+        touchSetup.Invalidate();
+    }
+
+    private async Task TouchBarSetupClicked()
+    {
+        bool install = touchBarPath == null;
+        string question = install
+            ? "Switch the Touch Bar to drivers built into Windows so openbootcamp can show custom layouts?\n\n"
+              + "No Test Mode or extra driver is needed. Windows will ask for administrator permission."
+            : "Return the Touch Bar to Apple's driver?\n\nCustom layouts, the lock-screen Touch Bar and Fn tracking will be removed. "
+              + "Windows will ask for administrator permission.";
+        if (MessageBox.Show(this, question, "Touch Bar", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        touchSetup.Enabled = false;
+        status.Text = install ? "Setting up the Touch Bar…" : "Restoring Apple's Touch Bar driver…";
+        if (!install) StopTouchBar();   // free the port before the device is removed
+        string error = await Task.Run(() => TouchBarDriverSetup.Launch(install));
+        if (IsDisposed) return;
+        touchSetup.Enabled = true;
+        if (error != null) { status.Text = error; await UpdateTouchBarStatus(); return; }
+        for (int i = 0; i < 20; i++)
+        {
+            await UpdateTouchBarStatus();
+            if ((touchBarPath != null) == install) break;
+            await Task.Delay(500);
+        }
+        if (install)
+        {
+            SetStartOnLogin(true);
+            StartTouchBar();
+            status.Text = touchBarPath != null ? "Touch Bar ready. Customize it to change the layout." : "Setup finished, but the Touch Bar display did not appear.";
+        }
+        else
+            status.Text = "Apple's Touch Bar driver is back.";
     }
 
     private async Task InitialLoad()
@@ -284,14 +392,17 @@ internal sealed partial class ControlPanel : Form
         }
         ReadPower();
         UpdateCoolingUi();
+        await RefreshTdp();
         refreshTimer.Start();
         var battery = UpdateBattery();
         var touch = ReadTouchBarBrightness();
         StartTouchBar();
+        var touchStatus = UpdateTouchBarStatus();
         if (coolingSupported && !coolingReady && !readingFans && CoolingHardware.FindModule() != null && !CoolingHardware.DriverMissing())
             await RefreshCooling(false);
         await battery;
         await touch;
+        await touchStatus;
     }
 
     // ───────────────────────────── Power ─────────────────────────────
@@ -309,36 +420,6 @@ internal sealed partial class ControlPanel : Form
 
     private bool OnBattery { get { return SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline; } }
 
-    private int CurrentPowerMode()
-    {
-        if (power == null)
-            return -1;
-        for (int i = 0; i < ModeLimits.Length; i++)
-            if (power.Ac == ModeLimits[i][0] && power.Dc == ModeLimits[i][1])
-                return i;
-        return 4;
-    }
-
-    private void UpdatePowerUi()
-    {
-        int mode = CurrentPowerMode();
-        powerHeader.Text = "Power Mode: " + (mode < 0 ? "—" : ModeNames[mode]);
-        for (int i = 0; i < modeTiles.Length; i++)
-        {
-            modeTiles[i].Selected = i == mode;
-            modeTiles[i].Enabled = power != null || i == 4 || preview;
-        }
-        cpuSlider.Enabled = power != null;
-        if (power != null)
-        {
-            cpuSlider.Value = (int)Math.Max(5, OnBattery ? power.Dc : power.Ac);
-            cpuValue.Text = cpuSlider.Value + " %";
-            cpuHeader.SetDetail("Plugged in: " + power.Ac + " %     Battery: " + power.Dc + " %");
-        }
-        else
-            cpuHeader.SetDetail("");
-    }
-
     internal bool ApplyProcessorLimits(uint ac, uint dc, out string message)
     {
         message = null;
@@ -349,7 +430,7 @@ internal sealed partial class ControlPanel : Form
             try { power = power.Change(ac, dc); }
             catch (InvalidOperationException)
             {
-                // The plan changed outside T2 Control; read it again and retry once.
+                // The plan changed outside openbootcamp; read it again and retry once.
                 power = ProcessorPower.Read();
                 power = power.Change(ac, dc);
             }
@@ -365,45 +446,6 @@ internal sealed partial class ControlPanel : Form
         finally { UpdatePowerUi(); }
     }
 
-    private async Task SelectPowerMode(int mode)
-    {
-        if (mode == 4)
-        {
-            ShowFansAndPower();
-            return;
-        }
-        if (preview)
-        {
-            for (int i = 0; i < modeTiles.Length; i++) modeTiles[i].Selected = i == mode;
-            powerHeader.Text = "Power Mode: " + ModeNames[mode];
-            return;
-        }
-        string error;
-        if (!ApplyProcessorLimits(ModeLimits[mode][0], ModeLimits[mode][1], out error))
-        {
-            status.Text = error;
-            return;
-        }
-        status.Text = ModeNames[mode] + " applied: CPU max " + power.Ac + " % plugged in, " + power.Dc + " % on battery.";
-        if (mode == 3 && coolingReady && fanMode != 1)
-            await SelectFanMode(1);
-        else if (mode == 0 && fanMode == 1)
-            await SelectFanMode(0);
-    }
-
-    private Task ApplyCpuSlider()
-    {
-        if (preview || power == null)
-            return Task.FromResult(0);
-        uint value = (uint)cpuSlider.Value;
-        uint ac = OnBattery ? power.Ac : value;
-        uint dc = OnBattery ? value : power.Dc;
-        string error;
-        status.Text = ApplyProcessorLimits(ac, dc, out error)
-            ? "CPU max state set to " + value + " % " + (OnBattery ? "on battery." : "when plugged in.") : error;
-        return Task.FromResult(0);
-    }
-
     // ───────────────────────────── Fans ─────────────────────────────
 
     private string CoolingActionText()
@@ -413,7 +455,7 @@ internal sealed partial class ControlPanel : Form
 
     private void UpdateCoolingUi()
     {
-        fanHeader.Text = "Fan Mode: " + FanModeNames[fanMode];
+        fanHeader.Text = "Fans: " + FanModeNames[fanMode];
         for (int i = 0; i < fanTiles.Length; i++)
             fanTiles[i].Selected = i == fanMode;
         coolingButton.Text = CoolingActionText();
@@ -421,14 +463,14 @@ internal sealed partial class ControlPanel : Form
         if (lastCoolingReading != null)
         {
             double[] s = lastCoolingReading.Speeds;
-            fanHeader.SetDetail("Fan 1: " + s[0].ToString("N0") + " RPM     Fan 2: " + s[1].ToString("N0") + " RPM");
+            fanHeader.SetDetail(s[0].ToString("N0") + "  ·  " + s[1].ToString("N0") + " RPM");
             powerHeader.SetDetail(lastCoolingReading.Temperature.HasValue
                 ? "CPU: " + lastCoolingReading.Temperature.Value.ToString("N0") + " °C     Fans: " + ((s[0] + s[1]) / 2).ToString("N0") + " RPM"
                 : "Fans: " + ((s[0] + s[1]) / 2).ToString("N0") + " RPM");
         }
         else
         {
-            fanHeader.SetDetail("Fan 1: — RPM     Fan 2: — RPM");
+            fanHeader.SetDetail("— RPM");
             powerHeader.SetDetail("CPU: — °C");
         }
         if (String.IsNullOrEmpty(fanStatus.Text))
@@ -636,7 +678,7 @@ internal sealed partial class ControlPanel : Form
             });
             if (touchSlider.IsDisposed) return;
             touchSlider.Value = mode == TouchBarBacklightMode.Off ? 0 : mode == TouchBarBacklightMode.Full ? 2 : 1;
-            touchValue.Text = "Brightness: " + TouchBarLevels[touchSlider.Value];
+            touchValue.Text = "Backlight: " + TouchBarLevels[touchSlider.Value];
         }
         catch (Exception)
         {
@@ -707,8 +749,9 @@ internal sealed partial class ControlPanel : Form
                     key.SetValue(RunValue, "\"" + Application.ExecutablePath + "\" --tray");
                 else
                     key.DeleteValue(RunValue, false);
+                key.DeleteValue("T2 Control", false);   // entry written by versions before the rename
             }
-            status.Text = enabled ? "T2 Control will start in the tray when you sign in." : "T2 Control will no longer start on login.";
+            status.Text = enabled ? "openbootcamp will start in the tray when you sign in." : "openbootcamp will no longer start on login.";
         }
         catch (Exception ex) { status.Text = ex.Message; }
     }
@@ -716,20 +759,20 @@ internal sealed partial class ControlPanel : Form
     private void ShowAbout()
     {
         MessageBox.Show(this,
-            "T2 Control\n\nPower modes, fan control, Touch Bar and battery tools for Intel Macs with the Apple T2 chip running Windows.\n\n"
+            "openbootcamp\n\nPower modes, fan control, Touch Bar and battery tools for Intel Macs with the Apple T2 chip running Windows.\n\n"
             + "Model: " + (String.IsNullOrEmpty(model) ? "Unknown" : model) + "\nManufacturer: " + manufacturer
             + "\n\nIncludes HidSharp, NAudio, PawnIO modules and code adapted from DFRContentHost and BootCampPerformanceControl. See the bundled licenses.",
-            "About T2 Control", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            "About openbootcamp", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private void SetUpTray()
     {
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Open T2 Control", null, delegate { OpenFromTray(); });
-        menu.Items.Add("Exit", null, delegate { Close(); });
+        menu.Items.Add("Open openbootcamp", null, delegate { OpenFromTray(); });
+        menu.Items.Add("Quit", null, delegate { Quit(); });
         trayIcon = new NotifyIcon
         {
-            Icon = Icon ?? SystemIcons.Application, Text = "T2 Control", ContextMenuStrip = menu, Visible = true
+            Icon = Icon ?? SystemIcons.Application, Text = "openbootcamp", ContextMenuStrip = menu, Visible = true
         };
         trayIcon.MouseClick += delegate(object sender, MouseEventArgs e)
         {
@@ -742,6 +785,11 @@ internal sealed partial class ControlPanel : Form
     {
         Show();
         WindowState = FormWindowState.Normal;
+        // Open just above the notification area, like a tray flyout.
+        Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Location = new Point(area.Right - Width - Theme.Si(12), area.Bottom - Height - Theme.Si(12));
+        TopMost = true;
+        TopMost = false;
         Activate();
     }
 
@@ -755,6 +803,13 @@ internal sealed partial class ControlPanel : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         base.OnFormClosing(e);
+        // The close button hides to the tray; Quit (footer or tray menu) exits.
+        if (!quitting && trayIcon != null && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
         if (fanControlStop != null)
         {
             closeAfterFanStop = true;
@@ -804,7 +859,7 @@ internal sealed partial class ControlPanel : Form
 
     private void ShowTools()
     {
-        using (Form dialog = Theme.NewWindow("T2 Control — Tools", 760, 520))
+        using (Form dialog = Theme.NewWindow("openbootcamp — Tools", 760, 520))
         {
             const int M = 20, W = 720;
             Place(dialog, new Header("", "Diagnostics"), M, 16, W, 30);
@@ -858,7 +913,7 @@ internal sealed partial class ControlPanel : Form
     {
         const string windows = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
         var result = new StringBuilder();
-        result.AppendLine("T2 Control hardware report");
+        result.AppendLine("openbootcamp hardware report");
         result.AppendLine("Manufacturer: " + manufacturer);
         result.AppendLine("Model: " + model);
         result.AppendLine("Windows: " + ReadRegistry(windows, "EditionID") + " " + ReadRegistry(windows, "DisplayVersion"));

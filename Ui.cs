@@ -68,6 +68,7 @@ internal static class Theme
     internal static DialogResult ShowLegacy(Form form, IWin32Window owner)
     {
         DarkTitle(form);
+        try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
         form.AutoScaleMode = AutoScaleMode.None;
         if (Scale != 1f)
         {
@@ -162,6 +163,7 @@ internal static class Theme
             ShowInTaskbar = false
         };
         DarkTitle(form);
+        try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
         return form;
     }
 
@@ -208,6 +210,7 @@ internal sealed class Header : UiControl
 {
     internal string Glyph;
     internal string Detail = "";
+    internal float DetailSize = 10.5f;
 
     internal Header(string glyph, string title)
     {
@@ -236,7 +239,7 @@ internal sealed class Header : UiControl
         }
         TextRenderer.DrawText(g, Text, Font, new Rectangle(x, 0, Width - x, Height), Theme.Text,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
-        using (var font = new Font("Segoe UI", 10.5f))
+        using (var font = new Font("Segoe UI", DetailSize))
             TextRenderer.DrawText(g, Detail, font, new Rectangle(0, 0, Width, Height), Theme.Text,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPrefix);
     }

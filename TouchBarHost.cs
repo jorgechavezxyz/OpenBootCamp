@@ -16,6 +16,7 @@ internal sealed class TouchBarHost : IDisposable
     private readonly AutoResetEvent wake = new AutoResetEvent(false);
     private readonly Thread renderThread;
     private readonly Mutex ownership;
+    private Mutex userOwnership;   // Global\T2Control.TouchBarUser, held by a signed-in T2 Control so the service steps aside
     private volatile bool disposed;
 
     // Guarded by sync.
@@ -34,6 +35,7 @@ internal sealed class TouchBarHost : IDisposable
 
     private TouchBarInput input;
     private TouchBarFnWatcher fnWatcher;
+    private TouchBarFnTrace fnTrace;
     private readonly Timer repeatTimer, widgetTimer, retryTimer;
     private readonly SliderWriter sliderWriter = new SliderWriter();
 
@@ -64,7 +66,11 @@ internal sealed class TouchBarHost : IDisposable
             mutex.Dispose();
             return null;
         }
-        return new TouchBarHost(layout.Clone(), mutex);
+        var result = new TouchBarHost(layout.Clone(), mutex);
+        if (Process.GetCurrentProcess().SessionId != 0)
+            try { result.userOwnership = new Mutex(true, TouchBarService.UserMutex); }
+            catch (Exception ex) { TouchBarLog.Write("Could not signal the Touch Bar service: " + ex.Message); }
+        return result;
     }
 
     internal string Status { get { lock (sync) return status; } }
@@ -198,6 +204,8 @@ internal sealed class TouchBarHost : IDisposable
                 sliderAction = key.Action;
                 sliderOrigin = position;
                 sliderStart = sliderLevel = SliderWriter.Read(key.Action);
+                sliderLevel = SliderLevelAt(position);
+                sliderWriter.Write(sliderAction, sliderLevel);
                 return null;
             case TouchBarKind.Repeat:
                 pressed = index;
@@ -210,12 +218,20 @@ internal sealed class TouchBarHost : IDisposable
         }
     }
 
+
+    // Slider level for a touch at position (0..1 across the bar), using DrawSlider's hardware track.
+    private static float SliderLevelAt(double position)
+    {
+        const float h = TouchBarDisplay.Height;
+        float left = 10 + h * 1.4f + 16, right = TouchBarDisplay.Width - h * 2.2f;
+        return Math.Max(0, Math.Min(1, ((float)position * TouchBarDisplay.Width - left) / (right - left)));
+    }
     private void Move(double position)
     {
         if (sliderAction != 0)
         {
-            // Relative drag: the level follows the finger without jumping on the first touch.
-            float level = Math.Max(0, Math.Min(1, sliderStart + (float)(position - sliderOrigin) * 1.6f));
+            // Absolute drag: the fill edge sits under the finger (track geometry matches DrawSlider on hardware).
+            float level = SliderLevelAt(position);
             if (Math.Abs(level - sliderLevel) >= 0.004f)
             {
                 sliderLevel = level;
@@ -337,15 +353,20 @@ internal sealed class TouchBarHost : IDisposable
                         TouchBarRenderer.Draw(g, new Rectangle(0, 0, TouchBarDisplay.Width, TouchBarDisplay.Height), keys, state, true);
                     }
                     TouchBarDisplay.Encode(bitmap, frame);
+                    var clock = Stopwatch.StartNew();
                     channel.Send(frame, partial, full);
+                    if (clock.ElapsedMilliseconds > 30) TouchBarLog.Write("Slow frame send: " + clock.ElapsedMilliseconds + " ms, " + channel.LastColumns + " columns");
                     SetStatus(input != null ? "Touch Bar active." : "Touch Bar shows the layout. Touch input is unavailable.");
                 }
                 catch (Exception ex)
                 {
-                    Trace.WriteLine("Touch Bar render: " + ex);
+                    TouchBarLog.Write("Render failed: " + ex);
                     Disconnect(ref channel);
                     SetStatus("Touch Bar update failed: " + ex.Message + " Retrying…");
-                    if (!disposed) retryTimer.Change(RetryDelay, Timeout.Infinite);
+                    // Port still held (the service hands it over within a moment): retry soon.
+                    var win32 = ex as System.ComponentModel.Win32Exception;
+                    int delay = win32 != null && win32.NativeErrorCode == 5 ? 500 : RetryDelay;
+                    if (!disposed) retryTimer.Change(delay, Timeout.Infinite);
                 }
             }
             // Keys drawn by a program that is no longer running would not respond: blank the bar.
@@ -374,10 +395,15 @@ internal sealed class TouchBarHost : IDisposable
         var channel = new TouchBarFrameChannel(path);
         try
         {
-            if (!TouchBarDisplay.IsWinUsb(path))
+            if (TouchBarDisplay.IsKernelDriver(path))
             {
                 var watcher = new TouchBarFnWatcher(path, FnChanged);
                 lock (sync) fnWatcher = watcher;
+            }
+            else
+            {
+                TouchBarFnTrace trace = TouchBarFnTrace.Open(FnChanged);
+                lock (sync) fnTrace = trace;
             }
             TouchBarInput opened = null;
             try { opened = TouchBarInput.Open(Touched); }
@@ -396,25 +422,29 @@ internal sealed class TouchBarHost : IDisposable
     {
         TouchBarInput oldInput;
         TouchBarFnWatcher oldWatcher;
+        TouchBarFnTrace oldTrace;
         lock (sync)
         {
             oldInput = input;
             input = null;
             oldWatcher = fnWatcher;
             fnWatcher = null;
+            oldTrace = fnTrace;
+            fnTrace = null;
             fnHeld = false;
             touching = false;
             ResetTouch();
         }
         if (oldInput != null) oldInput.Dispose();
         if (oldWatcher != null) oldWatcher.Dispose();
+        if (oldTrace != null) oldTrace.Dispose();
         if (channel != null) channel.Dispose();
         channel = null;
     }
 
     internal bool FnSupported
     {
-        get { lock (sync) return fnWatcher != null && fnWatcher.Supported; }
+        get { lock (sync) return (fnWatcher != null && fnWatcher.Supported) || fnTrace != null; }
     }
 
     public void Dispose()
@@ -422,14 +452,16 @@ internal sealed class TouchBarHost : IDisposable
         if (disposed) return;
         disposed = true;
         wake.Set();
+        // Let the renderer finish first: its shutdown path still uses the timers.
+        if (!renderThread.Join(3000))
+            Trace.WriteLine("Touch Bar renderer did not stop in time.");
         repeatTimer.Dispose();
         widgetTimer.Dispose();
         retryTimer.Dispose();
-        if (!renderThread.Join(3000))
-            Trace.WriteLine("Touch Bar renderer did not stop in time.");
         sliderWriter.Dispose();
         try { ownership.ReleaseMutex(); } catch (ApplicationException) { }
         ownership.Dispose();
+        if (userOwnership != null) userOwnership.Dispose();   // closing the last handle lets the service take over
     }
 
     // Applies slider levels on a worker so slow WMI brightness calls never stall touch handling.

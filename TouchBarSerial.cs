@@ -1,0 +1,333 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+
+// The Touch Bar display through Windows' own Microsoft-signed usbser.sys (usbser.inf), so no
+// custom driver, test signing or certificate is needed. usbser copies writes into its own
+// buffers, which this Mac's USB path accepts; the protocol is the same one DFRDisplayKm speaks.
+internal sealed class TouchBarSerial : IDisposable
+{
+    internal static readonly Guid Interface = new Guid("86e0d1e0-8089-11d0-9ce4-08003e301f73");   // GUID_DEVINTERFACE_COMPORT
+    private const uint Information = 0x47494e46, Ready = 0x52454459, ClearScreen = 0x434c4452, Updated = 0x5544434c;
+    private static readonly byte[] Padding = BuildPadding();
+    private SafeFileHandle port;
+    private byte frameId;
+
+    // The COM interface of the Touch Bar display (USB\VID_05AC&PID_8302&MI_01), or null.
+    internal static string Find()
+    {
+        foreach (string path in TouchBarDisplay.FindInterfaces(Interface))
+            if (path.IndexOf("VID_05AC&PID_8302", StringComparison.OrdinalIgnoreCase) >= 0)
+                return path;
+        return null;
+    }
+
+    internal static bool IsSerial(string path)
+    {
+        return path.EndsWith(Interface.ToString("B"), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal TouchBarSerial(string path)
+    {
+        port = TouchBarDisplay.Open(path, TouchBarDisplay.GenericRead | TouchBarDisplay.GenericWrite);
+        try
+        {
+            // Reads return what has arrived (or wait up to 1 s for the first byte); writes give up after 5 s.
+            var timeouts = new CommTimeouts { ReadInterval = uint.MaxValue, ReadMultiplier = uint.MaxValue, ReadConstant = 1000, WriteConstant = 5000 };
+            if (!SetCommTimeouts(port, ref timeouts)) Fail("Set Touch Bar port timeouts");
+            PurgeComm(port, 0xC);   // PURGE_TXCLEAR | PURGE_RXCLEAR
+            Write(Command(Information));
+            byte[] info = Read(65, 3000);
+            if (BitConverter.ToUInt32(info, 0) != 0x01140000 || BitConverter.ToUInt32(info, 16) != Information
+                || BitConverter.ToUInt32(info, 32) != TouchBarDisplay.Width || BitConverter.ToUInt32(info, 36) != TouchBarDisplay.Height)
+                throw new IOException("The Touch Bar returned an unexpected display format.");
+            Write(Command(Ready));
+            Write(Command(ClearScreen));
+            Thread.Sleep(50);
+            PurgeComm(port, 0x8);
+        }
+        catch { port.Dispose(); throw; }
+    }
+
+    // Sends columns [x, x + columns) of an encoded frame (TouchBarDisplay layout: 16-byte header, then pixels).
+    internal void Send(byte[] frame, int x, int columns)
+    {
+        // usbser does not end a transfer that is a whole number of 512-byte USB packets with a
+        // zero-length packet, so the Touch Bar keeps waiting for more data. Widen such a region by a column.
+        if ((60 + columns * TouchBarDisplay.ColumnBytes + Padding.Length) % 512 == 0)
+        {
+            if (x + columns < TouchBarDisplay.Width) columns++;
+            else { x--; columns++; }
+        }
+        int count = columns * TouchBarDisplay.ColumnBytes;
+        var packet = new byte[60 + count + Padding.Length];
+        Put(packet, 0, 0x00120002);
+        Put(packet, 4, 9);
+        Put(packet, 12, (uint)packet.Length - 16);
+        packet[16] = 1;
+        frameId = (byte)(frameId >= 0xff ? 1 : frameId + 1);
+        packet[18] = frameId;
+        PutShort(packet, 48, x);
+        PutShort(packet, 50, 0);
+        PutShort(packet, 52, columns);
+        PutShort(packet, 54, TouchBarDisplay.Height);
+        Put(packet, 56, (uint)count);
+        Buffer.BlockCopy(frame, TouchBarDisplay.HeaderSize + x * TouchBarDisplay.ColumnBytes, packet, 60, count);
+        Buffer.BlockCopy(Padding, 0, packet, 60 + count, Padding.Length);
+        PurgeComm(port, 0x8);   // drop any late reply so this frame's ack lines up
+        Write(packet);
+        // Wait for this frame's 40-byte ack. A missing or odd ack is logged, not fatal: the frame was written.
+        try
+        {
+            byte[] ack = Read(40, 1500);
+            if (BitConverter.ToUInt32(ack, 16) != Updated)
+                TouchBarLog.Write("Serial ack key 0x" + BitConverter.ToUInt32(ack, 16).ToString("X8") + " for frame " + frameId);
+        }
+        catch (IOException ex) { TouchBarLog.Write("Serial ack for frame " + frameId + ": " + ex.Message); }
+    }
+
+    internal void Clear()
+    {
+        Write(Command(ClearScreen));
+    }
+
+    public void Dispose()
+    {
+        if (port != null) port.Dispose();
+        port = null;
+    }
+
+    private void Write(byte[] data)
+    {
+        int written;
+        if (!WriteFile(port, data, data.Length, out written, IntPtr.Zero)) Fail("Write to the Touch Bar");
+        if (written != data.Length) throw new IOException("The Touch Bar accepted only part of the request.");
+    }
+
+    private byte[] Read(int size, int milliseconds)
+    {
+        var buffer = new byte[size];
+        var chunk = new byte[size];
+        int got = 0;
+        var clock = Stopwatch.StartNew();
+        while (got < size && clock.ElapsedMilliseconds < milliseconds)
+        {
+            int read;
+            if (!ReadFile(port, chunk, size - got, out read, IntPtr.Zero)) Fail("Read from the Touch Bar");
+            Buffer.BlockCopy(chunk, 0, buffer, got, read);
+            got += read;
+        }
+        if (got < size) throw new IOException("The Touch Bar did not answer in time.");
+        return buffer;
+    }
+
+    private static byte[] Command(uint key)
+    {
+        var data = new byte[32];
+        Put(data, 0, 0x15120002);
+        Put(data, 12, 16);
+        Put(data, 16, key);
+        Put(data, 28, 16);
+        return data;
+    }
+
+    // Trailer DFRDisplayKm appends to every framebuffer update (MIT-licensed DfrDisplay.c).
+    private static byte[] BuildPadding()
+    {
+        var p = new byte[88];
+        p[12] = 0xFE; p[13] = 0xFF;
+        p[28] = 0x01; p[30] = 0x08;
+        p[52] = 0x02; p[54] = 0x08;
+        p[76] = 0xFF; p[77] = 0xFF;
+        return p;
+    }
+
+    private static void Put(byte[] b, int o, uint v) { BitConverter.GetBytes(v).CopyTo(b, o); }
+    private static void PutShort(byte[] b, int o, int v) { b[o] = (byte)v; b[o + 1] = (byte)(v >> 8); }
+
+    private static void Fail(string phase)
+    {
+        int error = Marshal.GetLastWin32Error();
+        throw new Win32Exception(error, phase + ": " + new Win32Exception(error).Message);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CommTimeouts { internal uint ReadInterval, ReadMultiplier, ReadConstant, WriteMultiplier, WriteConstant; }
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetCommTimeouts(SafeFileHandle file, ref CommTimeouts timeouts);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool PurgeComm(SafeFileHandle file, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool WriteFile(SafeFileHandle file, byte[] data, int length, out int written, IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ReadFile(SafeFileHandle file, [Out] byte[] data, int length, out int read, IntPtr overlapped);
+}
+
+// Binds the Touch Bar to Windows' own INFs (run elevated):
+//   USB\VID_05AC&PID_8302 -> usb.inf "USB Composite Device" with configuration 2 selected
+//   its MI_01 display     -> usbser.inf "USB Serial Device"
+// Restore removes both device nodes and rescans, so Windows picks Apple's driver again.
+internal static class TouchBarInboxSetup
+{
+    private const string Parent = @"USB\VID_05AC&PID_8302\0000000000000000";
+    private static readonly Guid UsbClass = new Guid("36FC9E60-C465-11CF-8056-444553540000");
+    private static readonly Guid PortsClass = new Guid("4D36E978-E325-11CE-BFC1-08002BE10318");
+
+    internal static string Install()
+    {
+        var log = new StringBuilder();
+        string inf = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + @"\INF\";
+        log.AppendLine(Bind(Parent, UsbClass, inf + "usb.inf", "Composite"));
+        using (RegistryKey key = Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Enum\" + Parent + @"\Device Parameters"))
+            key.SetValue("OriginalConfigurationValue", 1, RegistryValueKind.DWord);
+        log.AppendLine(PnpUtil.Run("/restart-device " + PnpUtil.Quote(Parent)).Output);
+        string child = null;
+        for (int i = 0; i < 40 && child == null; i++)
+        {
+            Thread.Sleep(500);
+            foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01"))
+                child = d.InstanceId;
+        }
+        if (child == null) throw new IOException("The Touch Bar display interface did not appear after switching its USB configuration.");
+        log.AppendLine(Bind(child, PortsClass, inf + "usbser.inf", "Serial"));
+        try { log.AppendLine(TouchBarFnSession.Install()); }
+        catch (Exception ex) { log.AppendLine("Fn key tracking unavailable: " + ex.Message); }
+        try { log.AppendLine(TouchBarService.Install()); }
+        catch (Exception ex) { log.AppendLine("Lock-screen service unavailable: " + ex.Message); }
+        return log.ToString();
+    }
+
+    internal static string Restore()
+    {
+        var log = new StringBuilder();
+        try { log.AppendLine(TouchBarService.Remove()); } catch (Exception ex) { log.AppendLine(ex.Message); }
+        try { log.AppendLine(TouchBarFnSession.Remove()); } catch (Exception ex) { log.AppendLine(ex.Message); }
+        foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_"))
+            log.AppendLine(PnpUtil.Run("/remove-device " + PnpUtil.Quote(d.InstanceId)).Output);
+        log.AppendLine(PnpUtil.Run("/remove-device " + PnpUtil.Quote(Parent)).Output);
+        log.AppendLine(PnpUtil.Run("/scan-devices").Output);
+        return log.ToString();
+    }
+
+    private static string Bind(string instance, Guid cls, string inf, string match)
+    {
+        IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
+        try
+        {
+            var d = new DEVINFO { Size = Marshal.SizeOf(typeof(DEVINFO)) };
+            if (!SetupDiOpenDeviceInfo(set, instance, IntPtr.Zero, 0, ref d)) throw new Win32Exception();
+            byte[] g = Encoding.Unicode.GetBytes(cls.ToString("B").ToUpperInvariant() + "\0");
+            if (!SetupDiSetDeviceRegistryProperty(set, ref d, 8, g, (uint)g.Length)) throw new Win32Exception();   // SPDRP_CLASSGUID
+            d.Class = cls;
+            var p = new INSTALLPARAMS { Size = Marshal.SizeOf(typeof(INSTALLPARAMS)) };
+            if (!SetupDiGetDeviceInstallParams(set, ref d, ref p)) throw new Win32Exception();
+            p.Flags |= 0x10000;     // DI_ENUMSINGLEINF
+            p.FlagsEx |= 0x800;     // DI_FLAGSEX_ALLOWEXCLUDEDDRVS
+            p.DriverPath = inf;
+            if (!SetupDiSetDeviceInstallParams(set, ref d, ref p)) throw new Win32Exception();
+            if (!SetupDiBuildDriverInfoList(set, ref d, 1)) throw new Win32Exception();
+            var di = new DRVINFO { Size = Marshal.SizeOf(typeof(DRVINFO)) };
+            for (int i = 0; SetupDiEnumDriverInfo(set, ref d, 1, i, ref di); i++)
+            {
+                if (di.Description.IndexOf(match, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    bool reboot;
+                    if (!DiInstallDevice(IntPtr.Zero, set, ref d, ref di, 0, out reboot)) throw new Win32Exception();
+                    return "Installed '" + di.Description + "' from " + inf + (reboot ? " (restart requested)" : "");
+                }
+                di = new DRVINFO { Size = Marshal.SizeOf(typeof(DRVINFO)) };
+            }
+            throw new IOException("Windows' " + Path.GetFileName(inf) + " has no '" + match + "' driver.");
+        }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct DEVINFO { public int Size; public Guid Class; public uint DevInst; public IntPtr Reserved; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct INSTALLPARAMS
+    {
+        public int Size; public uint Flags; public uint FlagsEx; public IntPtr Parent; public IntPtr InstallMsgHandler; public IntPtr InstallMsgHandlerContext;
+        public IntPtr FileQueue; public UIntPtr ClassInstallReserved; public uint Reserved;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string DriverPath;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 4)] private struct DRVINFO
+    {
+        public int Size; public uint DriverType; public UIntPtr Reserved;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Description;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string MfgName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string ProviderName;
+        public long DriverDate; public ulong DriverVersion;
+    }
+    [DllImport("setupapi.dll", SetLastError = true)] private static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr g, IntPtr h);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool SetupDiOpenDeviceInfo(IntPtr s, string id, IntPtr h, uint f, ref DEVINFO d);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool SetupDiGetDeviceInstallParams(IntPtr s, ref DEVINFO d, ref INSTALLPARAMS p);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool SetupDiSetDeviceInstallParams(IntPtr s, ref DEVINFO d, ref INSTALLPARAMS p);
+    [DllImport("setupapi.dll", SetLastError = true)] private static extern bool SetupDiBuildDriverInfoList(IntPtr s, ref DEVINFO d, uint type);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool SetupDiEnumDriverInfo(IntPtr s, ref DEVINFO d, uint type, int i, ref DRVINFO di);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool SetupDiSetDeviceRegistryProperty(IntPtr s, ref DEVINFO d, uint p, byte[] v, uint n);
+    [DllImport("setupapi.dll")] private static extern bool SetupDiDestroyDeviceInfoList(IntPtr s);
+    [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool DiInstallDevice(IntPtr hwnd, IntPtr s, ref DEVINFO d, ref DRVINFO di, uint f, out bool reboot);
+}
+
+// Runs TouchBarInboxSetup in an elevated copy of T2 Control and reports the result.
+internal static class TouchBarDriverSetup
+{
+    private static readonly string LogPath = Path.Combine(Path.GetTempPath(), "T2Control-TouchBarSetup.log");
+
+    // Returns null on success, or a message.
+    internal static string Launch(bool install)
+    {
+        try
+        {
+            using (Process p = Process.Start(new ProcessStartInfo(System.Windows.Forms.Application.ExecutablePath,
+                install ? "--touch-bar-setup" : "--touch-bar-restore") { UseShellExecute = true, Verb = "runas" }))
+            {
+                p.WaitForExit();
+                if (p.ExitCode == 0) return null;
+            }
+        }
+        catch (Win32Exception ex) { return ex.NativeErrorCode == 1223 ? "Setup was cancelled." : ex.Message; }
+        string detail = "";
+        try { detail = File.ReadAllText(LogPath); } catch (IOException) { }
+        string[] lines = detail.Trim().Split('\n');
+        return "Touch Bar setup failed. " + lines[lines.Length - 1].Trim();
+    }
+
+    internal static int RunElevated(string mode)
+    {
+        try
+        {
+            string log = mode == "service" ? TouchBarService.Install() : mode == "fn" ? TouchBarFnSession.Install() : mode == "install" ? TouchBarInboxSetup.Install() : TouchBarInboxSetup.Restore();
+            File.WriteAllText(LogPath, log);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            try { File.WriteAllText(LogPath, ex.ToString() + Environment.NewLine + ex.Message); } catch (IOException) { }
+            return 1;
+        }
+    }
+}
+
+// Small append-only diagnostics log: %TEMP%\T2Control-TouchBar.log (trimmed when it passes 256 KB).
+internal static class TouchBarLog
+{
+    private static readonly string LogPath = Path.Combine(Path.GetTempPath(), "T2Control-TouchBar.log");
+    private static readonly object Sync = new object();
+
+    internal static void Write(string message)
+    {
+        Trace.WriteLine("Touch Bar: " + message);
+        try
+        {
+            lock (Sync)
+            {
+                if (File.Exists(LogPath) && new FileInfo(LogPath).Length > 256 * 1024) File.Delete(LogPath);
+                File.AppendAllText(LogPath, DateTime.Now.ToString("HH:mm:ss.fff") + " " + message + Environment.NewLine);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+}

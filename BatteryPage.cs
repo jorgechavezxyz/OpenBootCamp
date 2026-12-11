@@ -11,36 +11,40 @@ internal sealed partial class ControlPanel
 {
     private async Task ShowChargeLimit()
     {
-        const string title = "Firmware charge limit";
-        if (!IsAdministrator())
+        int current = 0;
+        string error = null;
+        try { current = await Task.Run(() => PowerClient.Charge(0)); }
+        catch (Exception ex) { error = ex.Message; }
+        if (IsDisposed) return;
+        using (Form dialog = Theme.NewWindow("Charge limit", 380, 250))
         {
-            if (MessageBox.Show(this, "Read the Apple SMC charge limit as administrator? The current signed driver supports reading only.",
-                title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-                return;
-            try
+            const int M = 20, Wd = 340;
+            Place(dialog, new Header("", "Battery charge limit"), M, 16, Wd, 30);
+            Place(dialog, new Caption("Stop charging at", 10.5f), M, 56, Wd - 70, 24);
+            var value = Place(dialog, new Caption(current > 0 ? current + " %" : "—", 10.5f, null, true), M + Wd - 70, 56, 70, 24);
+            value.TextAlign = System.Drawing.ContentAlignment.MiddleRight;
+            var slider = Place(dialog, new Slider { Minimum = ChargeLimit.Min, Maximum = ChargeLimit.Max, Step = 1,
+                Value = current > 0 ? current : 80, AccessibleName = "Charge limit" }, M - 4, 82, Wd + 8, 28);
+            slider.ValueChanged += delegate { value.Text = slider.Value + " %"; };
+            var note = Place(dialog, new Caption(error ?? "Stored in the Mac's SMC, so it also applies while the Mac is off or running macOS or Linux. 80 % is a good everyday limit.",
+                9f, error == null ? Theme.Muted : Theme.Red), M, 118, Wd, 52);
+            var full = Place(dialog, new FlatButton("", "Charge to 100 %"), M, 186, (Wd - 8) / 2, 38);
+            var apply = Place(dialog, new FlatButton("", "Apply", true), M + (Wd + 8) / 2, 186, (Wd - 8) / 2, 38);
+            slider.Enabled = apply.Enabled = full.Enabled = error == null && !preview;
+            Func<int, Task> set = async percent =>
             {
-                using (Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--charge-limit")
+                apply.Enabled = full.Enabled = false;
+                try
                 {
-                    UseShellExecute = true, Verb = "runas"
-                })) { }
-            }
-            catch (System.ComponentModel.Win32Exception ex)
-            {
-                if (ex.NativeErrorCode != 1223)
-                    MessageBox.Show(this, ex.Message, title);
-            }
-            return;
-        }
-        try
-        {
-            int limit = await Task.Run((Func<int>)CoolingHardware.ReadChargeCeiling);
-            if (!IsDisposed)
-                MessageBox.Show(this, "Current SMC charge limit: " + limit + "%. Changing it requires a signed module with charge-limit support.", title);
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed)
-                MessageBox.Show(this, ex.Message, title);
+                    int now = await Task.Run(() => PowerClient.Charge(percent));
+                    status.Text = "Charge limit set to " + now + " %.";
+                    dialog.Close();
+                }
+                catch (Exception ex) { note.ForeColor = Theme.Red; note.Text = ex.Message; apply.Enabled = full.Enabled = true; }
+            };
+            apply.Click += async delegate { await set(slider.Value); };
+            full.Click += async delegate { await set(100); };
+            Theme.ShowScaled(dialog, this);
         }
     }
 
