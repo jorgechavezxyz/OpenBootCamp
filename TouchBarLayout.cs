@@ -66,7 +66,7 @@ internal sealed class TouchBarLayout
     internal bool PartialUpdates;
 
     internal static readonly int[] SystemPreset = { TouchBarActions.Esc, TouchBarActions.BrightnessSlider, TouchBarActions.VolumeSlider,
-        TouchBarActions.Mute, TouchBarActions.Previous, TouchBarActions.PlayPause, TouchBarActions.Next, TouchBarActions.Search };
+        TouchBarActions.Mute, TouchBarActions.Previous, TouchBarActions.PlayPause, TouchBarActions.Next, TouchBarActions.App };
     internal static readonly int[] FunctionPreset = { 1, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };
 
     internal static TouchBarLayout Default()
@@ -493,10 +493,25 @@ internal static class TouchBarRenderer
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
     }
 
+    // The turtle, from the exe icon, for the openbootcamp key.
+    private static readonly Bitmap AppLogo = LoadLogo();
+    private static Bitmap LoadLogo()
+    {
+        try { using (Icon icon = new Icon(Icon.ExtractAssociatedIcon(Application.ExecutablePath), 64, 64)) return icon.ToBitmap(); }
+        catch (Exception) { return null; }
+    }
+
     private static void DrawContent(Graphics g, RectangleF key, TouchBarKey item, Font font, bool hardware)
     {
         int action = item.Action;
         if (action == TouchBarActions.Battery) { DrawBattery(g, key, font); return; }
+        if (action == TouchBarActions.App && String.IsNullOrEmpty(item.Label) && AppLogo != null)
+        {
+            float s = key.Height * 0.78f;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(AppLogo, key.Left + (key.Width - s) / 2, key.Top + (key.Height - s) / 2, s, s);
+            return;
+        }
         string text = null;
         if (action == TouchBarActions.Clock)
             text = DateTime.Now.ToString("t", CultureInfo.CurrentCulture);
