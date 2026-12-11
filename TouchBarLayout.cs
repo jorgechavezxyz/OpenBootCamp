@@ -99,7 +99,7 @@ internal sealed class TouchBarLayout
         Action<List<TouchBarKey>> collect = keys =>
         {
             foreach (TouchBarKey key in keys)
-                if (key.Action == TouchBarActions.Open && !String.IsNullOrEmpty(key.Argument) && !targets.Contains(key.Argument))
+                if ((key.Action == TouchBarActions.Open || key.Action == TouchBarActions.Website) && !String.IsNullOrEmpty(key.Argument) && !targets.Contains(key.Argument))
                     targets.Add(key.Argument);
         };
         collect(Main);
@@ -498,24 +498,45 @@ internal static class TouchBarRenderer
     // The turtle, from the exe icon, for the openbootcamp key.
     private static readonly Bitmap AppLogo = LoadLogo();
     internal static Image Logo { get { return AppLogo; } }
-    private static Bitmap LoadLogo()
-    {
-        try { using (Icon icon = new Icon(Icon.ExtractAssociatedIcon(Application.ExecutablePath), 64, 64)) return icon.ToBitmap(); }
-        catch (Exception) { return null; }
-    }
+    private static Bitmap LoadLogo() { return Branding.LoadLogo(); }
+    private static readonly Color LogoBackground = AppLogo == null ? Color.Black : AppLogo.GetPixel(AppLogo.Width / 10, AppLogo.Height / 2);
+    private static readonly Bitmap Turtle = TurtleMask.Make(AppLogo);
 
     private static void DrawContent(Graphics g, RectangleF key, TouchBarKey item, Font font, bool hardware)
     {
         int action = item.Action;
         if (action == TouchBarActions.Battery) { DrawBattery(g, key, font); return; }
+        if (action == TouchBarActions.Website)
+        {
+            // The site's icon; with a label, icon and label side by side when they fit.
+            float s = key.Height * 0.56f;
+            bool label = !String.IsNullOrEmpty(item.Label);
+            Size m = label ? TextRenderer.MeasureText(g, item.Label, font, Size.Empty, TextFormatFlags.NoPadding) : Size.Empty;
+            bool pair = label && s * 1.6f + m.Width < key.Width;
+            float left = pair ? key.Left + (key.Width - (s * 1.35f + m.Width)) / 2 : key.Left + (key.Width - s) / 2;
+            var spot = new RectangleF(left, key.Top + (key.Height - s) / 2, s, s);
+            bool drew = SiteIcons.Draw(g, item.Argument, spot);
+            if (!drew && !pair)
+            {
+                if (label) TextRenderer.DrawText(g, item.Label, font, Rectangle.Round(key), Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                else Theme.Glyph(g, "\uE774", key.Height * 0.45f, Color.White, key, false);
+                return;
+            }
+            if (!drew) Theme.Glyph(g, "\uE774", s * 0.8f, Color.White, spot, false);
+            if (pair)
+                TextRenderer.DrawText(g, item.Label, font, Rectangle.Round(new RectangleF(spot.Right + s * 0.35f, key.Top, m.Width + 4, key.Height)), Color.White,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            return;
+        }
         if (action == TouchBarActions.App && String.IsNullOrEmpty(item.Label) && AppLogo != null)
         {
             // The whole key takes the logo's own background, with the turtle filling its height.
-            Theme.FillRound(g, AppLogo.GetPixel(4, AppLogo.Height / 2), key, Math.Min(key.Height * 0.16f, 8));
-            float s = key.Height * 1.08f;
+            Theme.FillRound(g, LogoBackground, key, Math.Min(key.Height * 0.16f, 8));
+            float s = key.Height * 1.15f;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.SetClip(key);
-            g.DrawImage(AppLogo, key.Left + (key.Width - s) / 2, key.Top + (key.Height - s) / 2, s, s);
+            lock (Turtle) g.DrawImage(Turtle, key.Left + (key.Width - s) / 2, key.Top + (key.Height - s) / 2, s, s);
             g.ResetClip();
             return;
         }

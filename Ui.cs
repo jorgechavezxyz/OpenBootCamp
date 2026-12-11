@@ -287,7 +287,7 @@ internal sealed class Tile : UiControl
         {
             float s = Math.Min(glyphHeight * 1.25f, Width);
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.DrawImage(Picture, (Width - s) / 2, Height * 0.12f + (glyphHeight - s) / 2, s, s);
+            lock (Picture)             g.DrawImage(Picture, (Width - s) / 2, Height * 0.12f + (glyphHeight - s) / 2, s, s);
         }
         else
             Theme.Glyph(g, Glyph, GlyphSize, text, new RectangleF(0, Height * 0.12f, Width, glyphHeight));

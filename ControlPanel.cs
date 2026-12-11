@@ -70,6 +70,15 @@ internal sealed partial class ControlPanel : Form
     private const string ShowEventName = @"Local\openbootcamp.show";
     private System.Threading.EventWaitHandle showEvent;
     private System.Threading.RegisteredWaitHandle showWait;
+    private System.Threading.EventWaitHandle toggleEvent;
+    private System.Threading.RegisteredWaitHandle toggleWait;
+
+    // The Touch Bar turtle: open the window, or tuck it back into the tray.
+    private void ToggleWindow()
+    {
+        if (Visible && WindowState != FormWindowState.Minimized) Hide();
+        else OpenFromTray();
+    }
 
     // Lets a second launch bring this window up.
     private void ListenForShow()
@@ -81,6 +90,11 @@ internal sealed partial class ControlPanel : Form
             showWait = System.Threading.ThreadPool.RegisterWaitForSingleObject(showEvent, delegate
             {
                 try { BeginInvoke((Action)OpenFromTray); } catch (InvalidOperationException) { }
+            }, null, -1, false);
+            toggleEvent = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, @"Local\openbootcamp.toggle");
+            toggleWait = System.Threading.ThreadPool.RegisterWaitForSingleObject(toggleEvent, delegate
+            {
+                try { BeginInvoke((Action)ToggleWindow); } catch (InvalidOperationException) { }
             }, null, -1, false);
         }
         catch (Exception) { }
@@ -935,6 +949,7 @@ internal sealed partial class ControlPanel : Form
         }
         if (disposing) StopAppGuard();
         if (disposing && showWait != null) { showWait.Unregister(null); showEvent.Dispose(); showWait = null; }
+        if (disposing && toggleWait != null) { toggleWait.Unregister(null); toggleEvent.Dispose(); toggleWait = null; }
         if (disposing && trayIcon != null)
         {
             trayIcon.Visible = false;

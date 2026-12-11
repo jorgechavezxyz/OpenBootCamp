@@ -36,8 +36,7 @@ internal sealed class Hero : UiControl
     {
         this.model = model;
         Cursor = Cursors.Default;
-        try { using (Icon icon = new Icon(Icon.ExtractAssociatedIcon(Application.ExecutablePath), 64, 64)) logo = icon.ToBitmap(); }
-        catch (Exception) { }
+        logo = Branding.LoadLogo();
     }
 
     internal void SetStats(params string[] values)
@@ -98,5 +97,46 @@ internal sealed partial class ControlPanel
         string battery = p.BatteryLifePercent <= 1 && p.BatteryChargeStatus != BatteryChargeStatus.NoSystemBattery
             ? (p.PowerLineStatus == PowerLineStatus.Online ? "⚡ " : "") + (int)Math.Round(p.BatteryLifePercent * 100) + " %" : null;
         hero.SetStats(temp, watts, battery);
+    }
+}
+
+internal static class Branding
+{
+    // The full-resolution logo (256 px PNG embedded in the exe). The exe icon's small frames
+    // upscale with a light fringe around the turtle, so they are only a fallback.
+    internal static Bitmap LoadLogo()
+    {
+        try
+        {
+            using (var stream = typeof(Branding).Assembly.GetManifestResourceStream("openbootcamp.logo.png"))
+                if (stream != null)
+                    using (var image = Image.FromStream(stream))
+                        return new Bitmap(image);
+        }
+        catch (Exception) { }
+        try { using (Icon icon = new Icon(Icon.ExtractAssociatedIcon(Application.ExecutablePath), 64, 64)) return icon.ToBitmap(); }
+        catch (Exception) { return null; }
+    }
+}
+
+internal static class TurtleMask
+{
+    // Just the white turtle, cut out of the logo: alpha follows brightness, so the dark
+    // backdrop and its edge pixels disappear and nothing fringes on any background.
+    internal static Bitmap Make(Bitmap logo)
+    {
+        if (logo == null) return null;
+        var mask = new Bitmap(logo.Width, logo.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        Color back = logo.GetPixel(logo.Width / 10, logo.Height / 2);
+        float floor = back.GetBrightness() + 0.08f;
+        for (int y = 0; y < logo.Height; y++)
+            for (int x = 0; x < logo.Width; x++)
+            {
+                Color c = logo.GetPixel(x, y);
+                float v = (c.GetBrightness() - floor) / (1 - floor);
+                int a = (int)(Math.Max(0, Math.Min(1, v)) * c.A);
+                mask.SetPixel(x, y, Color.FromArgb(a, 255, 255, 255));
+            }
+        return mask;
     }
 }

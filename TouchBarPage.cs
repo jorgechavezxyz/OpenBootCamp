@@ -227,7 +227,7 @@ internal sealed partial class ControlPanel
         TouchBarActions.Esc, TouchBarActions.Mute, TouchBarActions.VolumeDown, TouchBarActions.VolumeUp, TouchBarActions.VolumeSlider, TouchBarActions.PlayPause,
         TouchBarActions.Previous, TouchBarActions.Next, TouchBarActions.BrightnessDown, TouchBarActions.BrightnessUp, TouchBarActions.BrightnessSlider, TouchBarActions.Search, TouchBarActions.App,
         TouchBarActions.TaskView, TouchBarActions.Desktop, TouchBarActions.Calculator, TouchBarActions.Screenshot, TouchBarActions.Lock, TouchBarActions.Emoji,
-        TouchBarActions.Notifications, TouchBarActions.Clock, TouchBarActions.Battery, TouchBarActions.Open, TouchBarActions.Shortcut, TouchBarActions.FnLayer,
+        TouchBarActions.Notifications, TouchBarActions.Clock, TouchBarActions.Battery, TouchBarActions.Open, TouchBarActions.Website, TouchBarActions.Shortcut, TouchBarActions.FnLayer,
         TouchBarActions.None, -1
     };
 
@@ -569,7 +569,7 @@ internal sealed partial class ControlPanel
                 if (!String.IsNullOrEmpty(key.Label))
                     keyMenu.Items.Add("Default label", null, delegate { key.Label = null; preview_.NotifyChanged(); });
                 if (TouchBarActions.NeedsArgument(key.Action))
-                    keyMenu.Items.Add(key.Action == TouchBarActions.Open ? "Change target…" : "Change shortcut…", null, delegate
+                    keyMenu.Items.Add(key.Action == TouchBarActions.Open ? "Change target…" : key.Action == TouchBarActions.Website ? "Change address…" : "Change shortcut…", null, delegate
                     {
                         if (ConfigureKey(dialog, key, status)) preview_.NotifyChanged();
                     });
@@ -687,6 +687,9 @@ internal sealed partial class ControlPanel
                 try { edit.Save(TouchBarProfile); touchBarLayout = edit.Clone(); touchBarHost.SetLayout(touchBarLayout); }
                 catch (Exception ex) { TouchBarLog.Write("Touch Bar autosave: " + ex.Message); }
             };
+            Action iconArrived = delegate { try { preview_.BeginInvoke((Action)preview_.Invalidate); } catch (InvalidOperationException) { } };
+            SiteIcons.Changed += iconArrived;
+            dialog.FormClosed += delegate { SiteIcons.Changed -= iconArrived; };
             dialog.FormClosed += delegate { if (touchBarHost != null) touchBarHost.Preview(null); };
             showLayer();
             Theme.ShowScaled(dialog, this);
@@ -696,6 +699,24 @@ internal sealed partial class ControlPanel
     // Asks for the program or address of an Open key, or the key combination of a Shortcut key.
     private static bool ConfigureKey(IWin32Window owner, TouchBarKey key, Caption status)
     {
+        if (key.Action == TouchBarActions.Website)
+        {
+            string initial = key.Argument ?? "";
+            while (true)
+            {
+                string address = Prompt(owner, "Website", "Web address, for example youtube.com", 1024, initial, 520);
+                if (address == null) return false;
+                string url = SiteIcons.Normalize(address);
+                if (url != null)
+                {
+                    key.Argument = url;
+                    SiteIcons.Get(url);   // start fetching its icon now
+                    return true;
+                }
+                status.Text = "\"" + address + "\" is not a web address.";
+                initial = address;
+            }
+        }
         if (key.Action == TouchBarActions.Open)
         {
             string target = Prompt(owner, "Open app or website", "Program, file, folder or web address to open", 1024, key.Argument ?? "", 520);

@@ -55,6 +55,7 @@ internal sealed class TouchBarHost : IDisposable
         reconnect = true;
         renderThread = new Thread(RenderLoop) { IsBackground = true, Name = "Touch Bar renderer" };
         renderThread.Start();
+        SiteIcons.Changed += IconArrived;
         wake.Set();
     }
 
@@ -127,6 +128,8 @@ internal sealed class TouchBarHost : IDisposable
         }
         wake.Set();
     }
+
+    private void IconArrived() { lock (sync) forceFull = true; wake.Set(); }
 
     private List<TouchBarKey> CurrentKeys()
     {
@@ -474,6 +477,7 @@ internal sealed class TouchBarHost : IDisposable
         repeatTimer.Dispose();
         widgetTimer.Dispose();
         retryTimer.Dispose();
+        SiteIcons.Changed -= IconArrived;
         collapseTimer.Dispose();
         sliderWriter.Dispose();
         try { ownership.ReleaseMutex(); } catch (ApplicationException) { }
