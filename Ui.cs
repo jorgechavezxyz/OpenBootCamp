@@ -251,6 +251,7 @@ internal sealed class Tile : UiControl
     internal string Glyph;
     private bool selected;
     internal float GlyphSize = 22;
+    internal Image Picture;   // drawn instead of the glyph when set
 
     internal Tile(string glyph, string caption)
     {
@@ -282,7 +283,14 @@ internal sealed class Tile : UiControl
         }
         Color text = Enabled ? Theme.Text : Theme.Muted;
         int glyphHeight = (int)(Height * 0.5f);
-        Theme.Glyph(g, Glyph, GlyphSize, text, new RectangleF(0, Height * 0.12f, Width, glyphHeight));
+        if (Picture != null)
+        {
+            float s = Math.Min(glyphHeight * 1.25f, Width);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(Picture, (Width - s) / 2, Height * 0.12f + (glyphHeight - s) / 2, s, s);
+        }
+        else
+            Theme.Glyph(g, Glyph, GlyphSize, text, new RectangleF(0, Height * 0.12f, Width, glyphHeight));
         TextRenderer.DrawText(g, Text, Font, new Rectangle(2, (int)(Height * 0.55f), Width - 4, (int)(Height * 0.38f)), text,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
     }

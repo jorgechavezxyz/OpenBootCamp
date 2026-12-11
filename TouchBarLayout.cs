@@ -377,9 +377,11 @@ internal static class TouchBarRenderer
                             g.DrawRectangle(pen, key.X, key.Y, key.Width, key.Height);
                     continue;
                 }
-                if (kind != TouchBarKind.Widget)
+                if (kind != TouchBarKind.Widget && !(item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label)))
                     DrawKey(g, key, radius, pressed, highlight, k);
                 DrawContent(g, key, item, font, hardware);
+                if (pressed && item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label))
+                    Theme.FillRound(g, Color.FromArgb(70, 255, 255, 255), key, Math.Min(key.Height * 0.16f, 8));
             }
             if (!hardware && state != null && state.InsertBefore >= 0 && keys.Count > 0)
             {
@@ -495,6 +497,7 @@ internal static class TouchBarRenderer
 
     // The turtle, from the exe icon, for the openbootcamp key.
     private static readonly Bitmap AppLogo = LoadLogo();
+    internal static Image Logo { get { return AppLogo; } }
     private static Bitmap LoadLogo()
     {
         try { using (Icon icon = new Icon(Icon.ExtractAssociatedIcon(Application.ExecutablePath), 64, 64)) return icon.ToBitmap(); }
@@ -507,9 +510,13 @@ internal static class TouchBarRenderer
         if (action == TouchBarActions.Battery) { DrawBattery(g, key, font); return; }
         if (action == TouchBarActions.App && String.IsNullOrEmpty(item.Label) && AppLogo != null)
         {
-            float s = key.Height * 0.78f;
+            // The whole key takes the logo's own background, with the turtle filling its height.
+            Theme.FillRound(g, AppLogo.GetPixel(4, AppLogo.Height / 2), key, Math.Min(key.Height * 0.16f, 8));
+            float s = key.Height * 1.08f;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.SetClip(key);
             g.DrawImage(AppLogo, key.Left + (key.Width - s) / 2, key.Top + (key.Height - s) / 2, s, s);
+            g.ResetClip();
             return;
         }
         string text = null;

@@ -344,7 +344,7 @@ internal sealed partial class ControlPanel
                     : action == TouchBarActions.Esc ? "" : action == TouchBarActions.FnLayer ? ""
                     : TouchBarActions.Glyphs[action] ?? "";
                 string caption = action < 0 ? "F1 – F12…" : TouchBarActions.Captions[action];
-                tiles[i] = Place(dialog, new Tile(glyph, caption) { GlyphSize = 18, Font = new Font("Segoe UI", 9.5f) },
+                tiles[i] = Place(dialog, new Tile(glyph, caption) { GlyphSize = 18, Font = new Font("Segoe UI", 9.5f), Picture = action == TouchBarActions.App ? TouchBarRenderer.Logo : null },
                     x, y, (W + 10) / Columns - 10, TileHeight);
             }
             var partial = Place(dialog, new Check("Send only the keys that change (experimental)"), M, 608, 420, 28);
@@ -356,7 +356,7 @@ internal sealed partial class ControlPanel
             var reset = Place(dialog, new FlatButton("", "Reset to Default"), M, 670, 190, 42);
             var import = Place(dialog, new FlatButton("", "Import"), M + 200, 670, 120, 42);
             var export = Place(dialog, new FlatButton("", "Export"), M + 330, 670, 120, 42);
-            var apply = Place(dialog, new FlatButton("", "Apply", true), M + W - 170, 670, 170, 42);
+            var apply = Place(dialog, new FlatButton("", "Save", true), M + W - 170, 670, 170, 42);
             import.Enabled = export.Enabled = apply.Enabled = !preview;
 
             Func<List<TouchBarKey>> current = () => fnLayer ? edit.Fn : scope == null ? edit.Main : edit.Apps[scope];
