@@ -7,10 +7,11 @@
 #define Root ".."
 #define Out "..\.."
 
-; Macs Fan Control (official CrystalIdea release on GitHub). Its signed SMC driver is what lets
+; Macs Fan Control 1.5.16 (official CrystalIdea release on GitHub): the last Windows version whose
+; fan control is free without a 14-day trial.; Macs Fan Control (official CrystalIdea release on GitHub). Its signed SMC driver is what lets
 ; openbootcamp write the battery charge limit. Pinned by SHA-256: a changed file is never run.
-#define MfcUrl "https://github.com/crystalidea/macs-fan-control/releases/download/v1.5.23/macsfancontrol_setup.exe"
-#define MfcHash "8f9d61baf2f9d151efee5c1811358214059109acb9d81ffe1f1d3d508391d275"
+#define MfcUrl "https://github.com/crystalidea/macs-fan-control/releases/download/v1.5.16/macsfancontrol_setup.exe"
+#define MfcHash "a87e90fb6bee36be1a8076f79b9a90c79ad386680b26485eb04705e09bb8439c"
 ; PawnIO (official signed driver) for fans and CPU power limits.
 #define PawnUrl "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe"
 #define PawnHash "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
@@ -97,6 +98,28 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM ' + Name, '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// A different Macs Fan Control version would keep its own (possibly trial) app; replace it with 1.5.16.
+procedure RemoveOtherMfcVersion;
+var
+  Key, Version, Uninstaller: String;
+  Code: Integer;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Macs Fan Control_is1';
+  if RegQueryStringValue(HKLM32, Key, 'DisplayVersion', Version) and (Version <> '1.5.16') and
+     RegQueryStringValue(HKLM32, Key, 'UninstallString', Uninstaller) then
+  begin
+    Log('Removing Macs Fan Control ' + Version);
+    // As SYSTEM, like the setup, so nothing it starts appears on the desktop.
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    ExtractTemporaryFile('install-mfc-hidden.ps1');
+    Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' +
+      ExpandConstant('{tmp}\install-mfc-hidden.ps1') + '" -Setup "' + RemoveQuotes(Uninstaller) + '" -Arguments "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"',
+      '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    DeleteFile(ExpandConstant('{commonpf32}\Macs Fan Control\applesmc.sys'));
+  end;
+end;
+
 procedure MfcQuiet(Root: Integer; const Key: String);
 begin
   RegWriteDWordValue(Root, Key, 'UpdateChecker_Auto', 0);
@@ -124,6 +147,10 @@ begin
   // no first-run tour. Set for the installing user and for SYSTEM (its setup ran as SYSTEM).
   MfcQuiet(HKCU, 'Software\CrystalIDEA Software\Macs Fan Control');
   MfcQuiet(HKU, 'S-1-5-18\Software\CrystalIDEA Software\Macs Fan Control');
+  // Make sure the driver service exists even if the app's /init step did not register it.
+  if not RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\AppleSMC') then
+    Exec(ExpandConstant('{sys}\sc.exe'), 'create AppleSMC type= kernel start= demand binPath= "' +
+      ExpandConstant('{commonpf32}\Macs Fan Control\applesmc.sys') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
   // The driver service is demand-start; openbootcamp starts it when it needs it.
   Exec(ExpandConstant('{sys}\sc.exe'), 'config AppleSMC start= demand', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
@@ -170,6 +197,7 @@ begin
     begin
       // A loaded driver can't be replaced; stop it first.
       Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      RemoveOtherMfcVersion;
       KillProcess('MacsFanControl.exe');
       // Run its setup as SYSTEM so the app it launches never appears on the user's desktop.
       ExtractTemporaryFile('install-mfc-hidden.ps1');

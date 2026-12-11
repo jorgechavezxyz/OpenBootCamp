@@ -1,12 +1,11 @@
 # Runs the official Macs Fan Control setup as SYSTEM, so the app its setup launches (/init and
 # the final "launch") starts in session 0, never on the user's desktop, then closes it.
 # openbootcamp only needs the signed SMC driver (applesmc.sys, service "AppleSMC") it installs.
-param([Parameter(Mandatory)] [string] $Setup)
+param([Parameter(Mandatory)] [string] $Setup, [string] $Arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /TASKS=""')
 $ErrorActionPreference = 'Stop'
 $name = 'openbootcamp-macsfancontrol-setup'
-$arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /TASKS=""'
 try {
-    $action = New-ScheduledTaskAction -Execute $Setup -Argument $arguments
+    $action = New-ScheduledTaskAction -Execute $Setup -Argument $Arguments
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
     Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings -Force | Out-Null
@@ -14,8 +13,7 @@ try {
     $deadline = (Get-Date).AddMinutes(5)
     Start-Sleep -Seconds 2
     while ((Get-ScheduledTask -TaskName $name).State -eq 'Running' -and (Get-Date) -lt $deadline) {
-        # The setup's final step starts the app and returns; close it as soon as it appears.
-        Get-Process MacsFanControl -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        # Let "MacsFanControl.exe /init" (registers the SMC driver) finish; it runs in session 0.
         Start-Sleep -Milliseconds 300
     }
     $result = (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
