@@ -126,7 +126,13 @@ internal sealed partial class ControlPanel : Form
         {
             // One openbootcamp per session: a second launch just opens the running one.
             bool created;
-            instance = new System.Threading.Mutex(true, InstanceName, out created);
+            try { instance = new System.Threading.Mutex(true, InstanceName, out created); }
+            catch (UnauthorizedAccessException)
+            {
+                // Held by an elevated copy (after "Run as admin"): just ask it to show.
+                try { using (var show = System.Threading.EventWaitHandle.OpenExisting(ShowEventName)) show.Set(); } catch (Exception) { }
+                return;
+            }
             if (!created)
             {
                 // An elevated relaunch (--read-fans) waits for the copy it replaces to exit.
@@ -192,11 +198,16 @@ internal sealed partial class ControlPanel : Form
         int available = Screen.PrimaryScreen.WorkingArea.Height - Theme.Si(50);
         if (ClientSize.Height > available)
             ClientSize = new Size(ClientSize.Width + SystemInformation.VerticalScrollBarWidth, available);
+        IntPtr ensureHandle = Handle;   // so show/toggle signals can BeginInvoke from the start
         if (!preview)
             SetUpTray();
             ListenForShow();
             StartAppGuard();
-        Shown += async delegate { await InitialLoad(); UpdateHero(); };
+        Shown += async delegate
+        {
+            try { await InitialLoad(); UpdateHero(); }
+            catch (Exception ex) { TouchBarLog.Write("Startup: " + ex); if (!IsDisposed) status.Text = "Some readings failed to load: " + ex.Message; }
+        };
     }
 
     private static string FriendlyModel(string id)
@@ -444,7 +455,9 @@ internal sealed partial class ControlPanel : Form
         touchSetup.Enabled = false;
         status.Text = install ? "Setting up the Touch Bar…" : "Restoring Apple's Touch Bar driver…";
         if (!install) StopTouchBar();   // free the port before the device is removed
-        string error = await Task.Run(() => TouchBarDriverSetup.Launch(install));
+        string error;
+        try { error = await Task.Run(() => TouchBarDriverSetup.Launch(install)); }
+        catch (Exception ex) { error = ex.Message; }
         if (IsDisposed) return;
         touchSetup.Enabled = true;
         if (error != null) { status.Text = error; await UpdateTouchBarStatus(); return; }
@@ -910,8 +923,11 @@ internal sealed partial class ControlPanel : Form
         }
         if (fanControlStop != null)
         {
-            closeAfterFanStop = true;
             fanControlStop.Cancel();
+            // At shutdown a cancelled close would veto it; the worker restores automatic fans
+            // by itself when this process exits.
+            if (e.CloseReason == CloseReason.WindowsShutDown) return;
+            closeAfterFanStop = true;
             fanStatus.Text = "Restoring automatic fan control before quitting…";
             e.Cancel = true;
         }
@@ -1001,6 +1017,7 @@ internal sealed partial class ControlPanel : Form
             buttons[2].Enabled = coolingReady && !readingFans && !preview;
             buttons[2].Click += async delegate
             {
+                if (readingFans || fanControlStop != null) { report.Text = "Fans are busy (being read or controlled). Try again when that finishes."; return; }
                 buttons[2].Enabled = false;
                 readingFans = true;
                 try { report.Text = (await Task.Run((Func<string>)CoolingHardware.ReadFanDetails)).Replace("\n", "\r\n").Replace("\r\r", "\r"); }

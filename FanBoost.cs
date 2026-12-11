@@ -19,6 +19,21 @@ internal static partial class CoolingHardware
         return WithSmcSession(handle => ControlWithRecovery(handle, stop, progress, curves));
     }
 
+    // Puts both fans back in Apple automatic mode; used when the fan worker died mid-run.
+    internal static string RestoreAutomaticFans()
+    {
+        return WithSmcSession(handle =>
+        {
+            var failures = new List<string>();
+            for (int fan = 0; fan < 2; fan++)
+            {
+                string error = RestoreFanAuto(handle, "F" + fan + "Md");
+                if (error != null) failures.Add("Fan " + (fan + 1) + ": " + error);
+            }
+            return failures.Count == 0 ? null : String.Join(" ", failures);
+        });
+    }
+
     internal static int ReadChargeCeiling()
     {
         return WithSmcSession(handle =>

@@ -66,6 +66,14 @@ internal static class CoolingSetup
         try
         {
             File.WriteAllBytes(path, installer);
+            // Hold the file open without write/delete sharing and re-check it, so nothing can swap it
+            // between the check and the elevated launch.
+            using (var pin = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var copy = new byte[pin.Length];
+                int read = 0;
+                while (read < copy.Length) { int n = pin.Read(copy, read, copy.Length - read); if (n <= 0) break; read += n; }
+                Verify(copy, InstallerHash, "PawnIO installer");
             using (var process = Process.Start(new ProcessStartInfo(path)
             {
                 UseShellExecute = true, Verb = "runas", WorkingDirectory = folder
@@ -78,6 +86,7 @@ internal static class CoolingSetup
                     throw new InvalidOperationException("Restart Windows to finish setting up PawnIO.");
                 if (process.ExitCode != 0)
                     throw new InvalidOperationException("PawnIO setup exited with code " + process.ExitCode + ".");
+            }
             }
             if (CoolingHardware.DriverMissing())
                 throw new InvalidOperationException("PawnIO is unavailable after setup. Restart Windows and retry.");

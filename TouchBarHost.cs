@@ -200,7 +200,7 @@ internal sealed class TouchBarHost : IDisposable
         fired = false;
         pressed = -1;
         collapseTimer.Change(Timeout.Infinite, Timeout.Infinite);
-        if (expanded >= 0 && expanded < keys.Count)
+        if (expanded >= 0 && expanded < keys.Count && TouchBarActions.Kind(keys[expanded].Action) == TouchBarKind.Slider)
         {
             RectangleF panel, close, track;
             TouchBarRenderer.SliderPanel(Bar, keys, expanded, true, out panel, out close, out track);
@@ -226,7 +226,14 @@ internal sealed class TouchBarHost : IDisposable
             case TouchBarKind.Slider:
                 // A tap opens the compact slider over the neighbouring keys.
                 expanded = index;
-                sliderLevel = SliderWriter.Read(key.Action);
+                // Reading the level (WMI / Core Audio) is slow: do it off the touch thread and lock.
+                int readAction = key.Action;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    float level = SliderWriter.Read(readAction);
+                    lock (sync) if (expanded >= 0 && sliderAction == 0) sliderLevel = level;
+                    wake.Set();
+                });
                 collapseTimer.Change(CollapseDelay, Timeout.Infinite);
                 return null;
             case TouchBarKind.Repeat:
@@ -350,6 +357,12 @@ internal sealed class TouchBarHost : IDisposable
                     forceFull = false;
                     partial = layout.PartialUpdates;
                     keys = TouchBarKey.Copy(CurrentKeys());
+                    if (!TouchBarKey.Same(shown, keys))
+                    {
+                        // Different keys (Fn, another program): indexes into the old list are meaningless.
+                        pressed = -1; expanded = -1; sliderAction = 0; cancelled = true;
+                        repeatTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                    }
                     shown = keys;
                     state.Pressed = pressed;
                     state.Expanded = expanded;

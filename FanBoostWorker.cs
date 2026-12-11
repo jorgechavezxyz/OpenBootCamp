@@ -43,7 +43,14 @@ internal static class FanBoostWorker
                 }
                 worker.WaitForExit();
                 if (worker.ExitCode != 0 || result == null)
-                    throw new IOException(error ?? "Fan control worker ended without confirming automatic fan mode.");
+                {
+                    // The worker may have been killed while fans were manual: restore them here.
+                    string restore;
+                    try { restore = CoolingHardware.RestoreAutomaticFans(); }
+                    catch (Exception ex) { restore = ex.Message; }
+                    throw new IOException((error ?? "Fan control worker ended without confirming automatic fan mode.")
+                        + (restore == null ? " Automatic fan mode was restored." : " Restoring automatic mode failed: " + restore));
+                }
                 return result;
             }
         }

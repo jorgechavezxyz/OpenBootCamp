@@ -16,6 +16,7 @@ internal static class SiteIcons
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "openbootcamp", "site-icons");
     private static readonly object Sync = new object();
     private static readonly Dictionary<string, Bitmap> Loaded = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, DateTime> Failed = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> Pending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private const int MaxBytes = 512 * 1024;
 
@@ -49,11 +50,17 @@ internal static class SiteIcons
         string normal = Normalize(url);
         if (normal == null) return null;
         var uri = new Uri(normal);
-        string key = uri.Host.ToLowerInvariant();
+        string key = uri.Authority.ToLowerInvariant();
         lock (Sync)
         {
             Bitmap icon;
-            if (Loaded.TryGetValue(key, out icon)) return icon;
+            if (Loaded.TryGetValue(key, out icon))
+            {
+                if (icon != null) return icon;
+                DateTime failed;
+                if (Failed.TryGetValue(key, out failed) && DateTime.UtcNow - failed < TimeSpan.FromMinutes(5)) return null;
+                Loaded.Remove(key);   // retry: maybe it was offline
+            }
             if (!Pending.Add(key)) return null;
         }
         ThreadPool.QueueUserWorkItem(delegate { Load(key, uri); });
@@ -77,12 +84,13 @@ internal static class SiteIcons
     private static void Load(string key, Uri site)
     {
         Bitmap icon = null;
-        string file = Path.Combine(Folder, key + ".png");
+        string file = Path.Combine(Folder, FileName(key));
         try
         {
             if (File.Exists(file))
                 using (var stream = new MemoryStream(File.ReadAllBytes(file)))
-                    icon = new Bitmap(stream);
+                using (var decoded = new Bitmap(stream))
+                    icon = new Bitmap(decoded);   // detached from the stream, which GDI+ may read lazily
         }
         catch (Exception) { }
         if (icon == null)
@@ -94,7 +102,8 @@ internal static class SiteIcons
         }
         lock (Sync)
         {
-            Loaded[key] = icon;   // null is remembered too, so a site without an icon isn't re-fetched
+            Loaded[key] = icon;
+            if (icon == null) Failed[key] = DateTime.UtcNow; else Failed.Remove(key);
             Pending.Remove(key);
         }
         Action handler = Changed;
@@ -129,6 +138,7 @@ internal static class SiteIcons
         }
         catch (Exception ex) { TouchBarLog.Write("Site icon page " + root.Host + ": " + ex.Message); }
         candidates.Add(new Uri(root, "/favicon.ico"));
+        if (candidates.Count > 4) candidates.RemoveRange(3, candidates.Count - 4);   // first 3 declared + favicon.ico
         foreach (Uri candidate in candidates)
         {
             try
@@ -143,25 +153,76 @@ internal static class SiteIcons
         return null;
     }
 
+    private static string FileName(string key)
+    {
+        using (var sha = System.Security.Cryptography.SHA1.Create())
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "").ToLowerInvariant() + ".png";
+    }
+
+    // Only public internet hosts: a layout from someone else must not make this PC probe the
+    // local network (router pages, localhost services).
+    private static bool PublicHost(Uri uri)
+    {
+        IPAddress[] addresses;
+        try { addresses = Dns.GetHostAddresses(uri.DnsSafeHost); }
+        catch (Exception) { return false; }
+        if (addresses.Length == 0) return false;
+        foreach (IPAddress a in addresses)
+        {
+            IPAddress ip = a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a;
+            if (IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal) return false;
+            byte[] b = ip.GetAddressBytes();
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                && (b[0] == 10 || b[0] == 127 || b[0] == 0 || (b[0] == 169 && b[1] == 254) || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                    || (b[0] == 192 && b[1] == 168) || (b[0] == 100 && b[1] >= 64 && b[1] <= 127)))
+                return false;
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && (b[0] & 0xFE) == 0xFC) return false;   // fc00::/7
+        }
+        return true;
+    }
+
+    // At most 3 redirects (each re-checked), 10 s in total, 512 KB.
     private static byte[] Download(Uri uri)
     {
-        var request = (HttpWebRequest)WebRequest.Create(uri);
-        request.Timeout = request.ReadWriteTimeout = 6000;
-        request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) openbootcamp";
-        request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-        using (var response = (HttpWebResponse)request.GetResponse())
-        using (Stream stream = response.GetResponseStream())
-        using (var buffer = new MemoryStream())
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int hop = 0; hop < 4; hop++)
         {
-            var chunk = new byte[16384];
-            int read;
-            while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+            if ((uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) || !PublicHost(uri)) return null;
+            var request = (HttpWebRequest)WebRequest.Create(uri);
+            request.AllowAutoRedirect = false;
+            request.Timeout = request.ReadWriteTimeout = 6000;
+            request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) openbootcamp";
+            request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            HttpWebResponse response;
+            try { response = (HttpWebResponse)request.GetResponse(); }
+            catch (WebException ex) { response = ex.Response as HttpWebResponse; if (response == null) throw; }
+            using (response)
             {
-                buffer.Write(chunk, 0, read);
-                if (buffer.Length > MaxBytes) return null;
+                int code = (int)response.StatusCode;
+                if (code >= 300 && code < 400)
+                {
+                    Uri next;
+                    string location = response.Headers["Location"];
+                    if (location == null || !Uri.TryCreate(uri, location, out next)) return null;
+                    uri = next;
+                    continue;
+                }
+                if (code != 200) return null;
+                using (Stream stream = response.GetResponseStream())
+                using (var buffer = new MemoryStream())
+                {
+                    var chunk = new byte[16384];
+                    int read;
+                    while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+                    {
+                        buffer.Write(chunk, 0, read);
+                        if (buffer.Length > MaxBytes || clock.ElapsedMilliseconds > 10000) { request.Abort(); return null; }
+                    }
+                    return buffer.ToArray();
+                }
             }
-            return buffer.ToArray();
         }
+        return null;
     }
 
     // PNG/JPEG/GIF/BMP or ICO (largest frame), scaled to 64 px.

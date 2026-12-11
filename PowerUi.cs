@@ -48,8 +48,11 @@ internal sealed partial class ControlPanel
     {
         if (tdpBusy) return;
         tdpBusy = true;
-        try { tdp = await Task.Run((Func<PowerState>)PowerClient.Get); }
+        int generation = tdpGeneration;
+        PowerState read;
+        try { read = await Task.Run((Func<PowerState>)PowerClient.Get); }
         finally { tdpBusy = false; }
+        if (generation == tdpGeneration) tdp = read;   // a Set finished meanwhile: its result is newer
         if (!IsDisposed) UpdatePowerUi();
     }
 
@@ -133,14 +136,17 @@ internal sealed partial class ControlPanel
             status.Text = names[mode] + " applied (CPU max state " + l[0] + " % / " + l[1] + " %). "
                 + (tdp != null && tdp.Error != null ? "Watt limits unavailable: " + tdp.Error : "");
         }
-        if (mode == 2 && coolingReady && fanMode != 1)
+        if (mode == 2 && coolingReady && fanMode == 0)   // never replace a running curve with the short boost
             await SelectFanMode(1);
         else if (mode != 2 && fanMode == 1)
             await SelectFanMode(0);
     }
 
+    private int tdpGeneration;
+
     private async Task<bool> SetTdp(double pl1, double pl2)
     {
+        tdpGeneration++;
         tdpBusy = true;
         UpdatePowerUi();
         PowerState result;

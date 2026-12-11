@@ -379,7 +379,8 @@ internal static class TouchBarRenderer
                 }
                 if (kind != TouchBarKind.Widget && !(item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label)))
                     DrawKey(g, key, radius, pressed, highlight, k);
-                DrawContent(g, key, item, font, hardware);
+                try { DrawContent(g, key, item, font, hardware); }
+                catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Key draw failed: " + ex.Message); }   // one bad key must not stop the bar
                 if (pressed && item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label))
                     Theme.FillRound(g, Color.FromArgb(70, 255, 255, 255), key, Math.Min(key.Height * 0.16f, 8));
             }
