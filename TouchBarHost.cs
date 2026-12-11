@@ -28,8 +28,11 @@ internal sealed class TouchBarHost : IDisposable
     private bool touching, cancelled, fired;
     private int pressed = -1;
     private int sliderAction;
-    private float sliderLevel, sliderStart;
-    private double sliderOrigin;
+    private float sliderLevel;
+    private int expanded = -1;          // slider key currently opened (Control Strip style)
+    private const int CollapseDelay = 4000;
+    private readonly Timer collapseTimer;
+    private static readonly Rectangle Bar = new Rectangle(0, 0, TouchBarDisplay.Width, TouchBarDisplay.Height);
     private bool forceFull, reconnect;
     private string status = "Starting the Touch Bar…";
 
@@ -48,6 +51,7 @@ internal sealed class TouchBarHost : IDisposable
         repeatTimer = new Timer(delegate { Repeat(); });
         widgetTimer = new Timer(delegate { if (ShowsWidgets()) wake.Set(); }, null, WidgetInterval, WidgetInterval);
         retryTimer = new Timer(delegate { lock (sync) reconnect = true; wake.Set(); });
+        collapseTimer = new Timer(delegate { lock (sync) if (!touching) { expanded = -1; sliderAction = 0; } wake.Set(); });
         reconnect = true;
         renderThread = new Thread(RenderLoop) { IsBackground = true, Name = "Touch Bar renderer" };
         renderThread.Start();
@@ -143,6 +147,7 @@ internal sealed class TouchBarHost : IDisposable
     {
         pressed = -1;
         sliderAction = 0;
+        expanded = -1;
         cancelled = true;
         repeatTimer.Change(Timeout.Infinite, Timeout.Infinite);
     }
@@ -188,10 +193,26 @@ internal sealed class TouchBarHost : IDisposable
     private Action Begin(double position)
     {
         List<TouchBarKey> keys = shown;
-        int index = TouchBarLayout.KeyAt(keys, position);
         cancelled = false;
         fired = false;
         pressed = -1;
+        collapseTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        if (expanded >= 0 && expanded < keys.Count)
+        {
+            RectangleF panel, close, track;
+            TouchBarRenderer.SliderPanel(Bar, keys, expanded, true, out panel, out close, out track);
+            float x = (float)position * TouchBarDisplay.Width;
+            if (x >= panel.Left && x <= panel.Right)
+            {
+                if (x <= close.Right) { expanded = -1; return null; }   // × closes it
+                sliderAction = keys[expanded].Action;
+                sliderLevel = TouchBarRenderer.LevelAt(track, x);
+                sliderWriter.Write(sliderAction, sliderLevel);
+                return null;
+            }
+            expanded = -1;   // touching elsewhere closes it and acts on that key
+        }
+        int index = TouchBarLayout.KeyAt(keys, position);
         if (index < 0) return null;
         TouchBarKey key = keys[index];
         switch (TouchBarActions.Kind(key.Action))
@@ -200,12 +221,10 @@ internal sealed class TouchBarHost : IDisposable
             case TouchBarKind.Widget:
                 return null;
             case TouchBarKind.Slider:
-                pressed = index;
-                sliderAction = key.Action;
-                sliderOrigin = position;
-                sliderStart = sliderLevel = SliderWriter.Read(key.Action);
-                sliderLevel = SliderLevelAt(position);
-                sliderWriter.Write(sliderAction, sliderLevel);
+                // A tap opens the compact slider over the neighbouring keys.
+                expanded = index;
+                sliderLevel = SliderWriter.Read(key.Action);
+                collapseTimer.Change(CollapseDelay, Timeout.Infinite);
                 return null;
             case TouchBarKind.Repeat:
                 pressed = index;
@@ -219,19 +238,13 @@ internal sealed class TouchBarHost : IDisposable
     }
 
 
-    // Slider level for a touch at position (0..1 across the bar), using DrawSlider's hardware track.
-    private static float SliderLevelAt(double position)
-    {
-        const float h = TouchBarDisplay.Height;
-        float left = 10 + h * 1.4f + 16, right = TouchBarDisplay.Width - h * 2.2f;
-        return Math.Max(0, Math.Min(1, ((float)position * TouchBarDisplay.Width - left) / (right - left)));
-    }
     private void Move(double position)
     {
-        if (sliderAction != 0)
+        if (sliderAction != 0 && expanded >= 0 && expanded < shown.Count)
         {
-            // Absolute drag: the fill edge sits under the finger (track geometry matches DrawSlider on hardware).
-            float level = SliderLevelAt(position);
+            RectangleF panel, close, track;
+            TouchBarRenderer.SliderPanel(Bar, shown, expanded, true, out panel, out close, out track);
+            float level = TouchBarRenderer.LevelAt(track, (float)position * TouchBarDisplay.Width);
             if (Math.Abs(level - sliderLevel) >= 0.004f)
             {
                 sliderLevel = level;
@@ -261,6 +274,8 @@ internal sealed class TouchBarHost : IDisposable
             sliderWriter.Write(sliderAction, sliderLevel);
             sliderAction = 0;
         }
+        if (expanded >= 0)
+            collapseTimer.Change(CollapseDelay, Timeout.Infinite);   // closes itself when left alone
         else if (pressed >= 0 && !cancelled && !fired && pressed < shown.Count)
             run = Fire(shown[pressed]);
         pressed = -1;
@@ -333,7 +348,8 @@ internal sealed class TouchBarHost : IDisposable
                     partial = layout.PartialUpdates;
                     keys = TouchBarKey.Copy(CurrentKeys());
                     shown = keys;
-                    state.Pressed = sliderAction == 0 ? pressed : -1;
+                    state.Pressed = pressed;
+                    state.Expanded = expanded;
                     state.SliderAction = sliderAction;
                     state.SliderLevel = sliderLevel;
                     state.FnLayer = previewKeys == null && (fnHeld || fnLatched);
@@ -458,6 +474,7 @@ internal sealed class TouchBarHost : IDisposable
         repeatTimer.Dispose();
         widgetTimer.Dispose();
         retryTimer.Dispose();
+        collapseTimer.Dispose();
         sliderWriter.Dispose();
         try { ownership.ReleaseMutex(); } catch (ApplicationException) { }
         ownership.Dispose();

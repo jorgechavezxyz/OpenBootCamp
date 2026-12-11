@@ -49,6 +49,8 @@ internal sealed class TouchBarService : ServiceBase
         catch (Exception ex) { TouchBarLog.Write("Power limits unavailable: " + ex.Message); }
         while (!stop.WaitOne(250))
         {
+            try
+            {
             bool userActive = UserOwnsTouchBar();
             if (userActive && host != null)
             {
@@ -61,6 +63,8 @@ internal sealed class TouchBarService : ServiceBase
                 TouchBarLog.Write("Service: showing the default layout.");
                 host = TouchBarHost.Start(TouchBarLayout.Default());
             }
+            }
+            catch (Exception ex) { TouchBarLog.Write("Service loop: " + ex.Message); }   // never take the power pipe down with it
         }
         if (host != null) host.Dispose();
         host = null;

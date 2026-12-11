@@ -7,6 +7,7 @@ using System.Windows.Forms;
 internal sealed partial class ControlPanel
 {
     private Timer appGuard;
+    private static readonly int OwnSession = System.Diagnostics.Process.GetCurrentProcess().SessionId;
 
     private void StartAppGuard()
     {
@@ -19,13 +20,12 @@ internal sealed partial class ControlPanel
 
     private void CloseConflictingApps(bool atStartup)
     {
-        int session = Process.GetCurrentProcess().SessionId;
         bool closed = false;
         foreach (Process p in Process.GetProcessesByName("MacsFanControl"))
         {
             using (p)
             {
-                if (p.SessionId != session) continue;
+                if (p.SessionId != OwnSession) continue;
                 try { p.Kill(); closed = true; }
                 catch (Exception) { }   // e.g. started elevated: can't be closed from here
             }

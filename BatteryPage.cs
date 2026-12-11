@@ -38,9 +38,9 @@ internal sealed partial class ControlPanel
                 {
                     int now = await Task.Run(() => PowerClient.Charge(percent));
                     status.Text = "Charge limit set to " + now + " %.";
-                    dialog.Close();
+                    if (!dialog.IsDisposed) dialog.Close();
                 }
-                catch (Exception ex) { note.ForeColor = Theme.Red; note.Text = ex.Message; apply.Enabled = full.Enabled = true; }
+                catch (Exception ex) { if (dialog.IsDisposed) return; note.ForeColor = Theme.Red; note.Text = ex.Message; apply.Enabled = full.Enabled = true; }
             };
             apply.Click += async delegate { await set(slider.Value); };
             full.Click += async delegate { await set(100); };

@@ -199,16 +199,16 @@ internal sealed partial class ControlPanel
                 if (await SetTdp(sustained.Value, burst.Value))
                 {
                     status.Text = "Custom: " + sustained.Value + " W sustained, " + burst.Value + " W burst.";
-                    dialog.Close();
+                    if (!dialog.IsDisposed) dialog.Close();
                 }
-                else apply.Enabled = true;
+                else if (!dialog.IsDisposed) apply.Enabled = true;
             };
             reset.Click += async delegate
             {
                 reset.Enabled = false;
                 PowerState r = await Task.Run((Func<PowerState>)PowerClient.Reset);
-                if (r.Available) { tdp = r; status.Text = "Apple's default limits restored (" + W(r.Pl1) + " / " + W(r.Pl2) + ")."; dialog.Close(); }
-                else { status.Text = r.Error; reset.Enabled = true; }
+                if (r.Available) { tdp = r; status.Text = "Apple's default limits restored (" + W(r.Pl1) + " / " + W(r.Pl2) + ")."; if (!dialog.IsDisposed) dialog.Close(); }
+                else { status.Text = r.Error; if (!dialog.IsDisposed) reset.Enabled = true; }
                 if (!IsDisposed) UpdatePowerUi();
             };
             Theme.ShowScaled(dialog, this);

@@ -582,7 +582,7 @@ internal sealed partial class ControlPanel
             {
                 replaceKeys(TouchBarKey.List(fnLayer ? TouchBarLayout.FunctionPreset : TouchBarLayout.SystemPreset));
                 custom = TouchBarKey.Copy(current());
-                status.Text = "Default keys restored for this layer. Apply to use them.";
+                status.Text = "Default keys restored for this layer. Save or close to keep them.";
             };
             import.Click += delegate
             {
@@ -606,7 +606,7 @@ internal sealed partial class ControlPanel
                             switching = false;
                             fillPrograms();
                             showLayer();
-                            status.Text = "Layout imported. Apply to use it.";
+                            status.Text = "Layout imported. Save or close to keep it.";
                         }
                         catch (Exception ex) { status.Text = ex.Message; }
             };
@@ -680,6 +680,13 @@ internal sealed partial class ControlPanel
                 dialog.FormClosed += delegate { if (touchBarHost != null) touchBarHost.StatusChanged -= report; };
                 if (loadError == null && !preview) status.Text = touchBarHost.Status;
             }
+            // Edits are already live on the bar, so closing keeps them instead of silently dropping them.
+            dialog.FormClosing += delegate
+            {
+                if (preview || touchBarHost == null || SameLayout(edit, touchBarLayout)) return;
+                try { edit.Save(TouchBarProfile); touchBarLayout = edit.Clone(); touchBarHost.SetLayout(touchBarLayout); }
+                catch (Exception ex) { TouchBarLog.Write("Touch Bar autosave: " + ex.Message); }
+            };
             dialog.FormClosed += delegate { if (touchBarHost != null) touchBarHost.Preview(null); };
             showLayer();
             Theme.ShowScaled(dialog, this);
@@ -806,4 +813,19 @@ internal sealed partial class ControlPanel
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+}
+
+internal sealed partial class ControlPanel
+{
+    private static bool SameLayout(TouchBarLayout a, TouchBarLayout b)
+    {
+        if (a.PartialUpdates != b.PartialUpdates || !TouchBarKey.Same(a.Main, b.Main) || !TouchBarKey.Same(a.Fn, b.Fn) || a.Apps.Count != b.Apps.Count)
+            return false;
+        foreach (var app in a.Apps)
+        {
+            List<TouchBarKey> other;
+            if (!b.Apps.TryGetValue(app.Key, out other) || !TouchBarKey.Same(app.Value, other)) return false;
+        }
+        return true;
+    }
 }

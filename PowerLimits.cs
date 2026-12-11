@@ -207,13 +207,15 @@ internal sealed class PowerLimitsService : IDisposable
                 security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
                     PipeAccessRights.FullControl, AccessControlType.Allow));
                 using (var pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                    PipeOptions.None, 512, 512, security))
+                    PipeOptions.Asynchronous, 512, 512, security))
                 {
                     pipe.WaitForConnection();
-                    var reader = new StreamReader(pipe, Encoding.ASCII);
-                    var writer = new StreamWriter(pipe, Encoding.ASCII) { AutoFlush = true };
-                    string line = reader.ReadLine();
-                    writer.WriteLine(Handle(line ?? ""));
+                    // One short line, read with a deadline: a client that connects and stays silent
+                    // (or streams endlessly) is dropped instead of blocking the pipe for everyone.
+                    string line = ReadLine(pipe, 128, 2000);
+                    if (line == null) continue;
+                    byte[] reply = Encoding.ASCII.GetBytes(Handle(line) + "\r\n");
+                    pipe.Write(reply, 0, reply.Length);
                     pipe.WaitForPipeDrain();
                 }
             }
@@ -223,6 +225,24 @@ internal sealed class PowerLimitsService : IDisposable
                 if (stop.WaitOne(1000)) return;
             }
         }
+    }
+
+    private static string ReadLine(NamedPipeServerStream pipe, int max, int timeoutMs)
+    {
+        var buffer = new byte[max];
+        int length = 0;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (length < max)
+        {
+            int left = timeoutMs - (int)clock.ElapsedMilliseconds;
+            if (left <= 0) return null;
+            var read = pipe.ReadAsync(buffer, length, max - length);
+            if (!read.Wait(left) || read.Result == 0) return null;
+            int end = Array.IndexOf(buffer, (byte)10, length, read.Result);
+            length += read.Result;
+            if (end >= 0) return Encoding.ASCII.GetString(buffer, 0, end).TrimEnd((char)13);
+        }
+        return null;
     }
 
     private string Handle(string line)
@@ -244,7 +264,7 @@ internal sealed class PowerLimitsService : IDisposable
                 if (p[0] == "set" && p.Length == 3)
                 {
                     double a = Parse(p[1]), b = Parse(p[2]);
-                    if (a < PowerPresets.MinWatts || b < a || b > PowerPresets.MaxWatts * 1.5) throw new ArgumentException("Limits out of range.");
+                    if (!ValidLimits(a, b)) throw new ArgumentException("Limits out of range.");
                     if (driver == null) Open();
                     if (driver == null) throw new InvalidOperationException(error);
                     Write(a, b);
@@ -267,13 +287,20 @@ internal sealed class PowerLimitsService : IDisposable
 
     private static double Parse(string s) { return Double.Parse(s, CultureInfo.InvariantCulture); }
 
+    // Rejects NaN/infinity too: NaN slips through plain comparisons and would write 0 W limits.
+    private static bool ValidLimits(double a, double b)
+    {
+        return !Double.IsNaN(a) && !Double.IsNaN(b) && a >= PowerPresets.MinWatts && a <= PowerPresets.MaxWatts
+            && b >= a && b <= PowerPresets.MaxWatts * 1.5;
+    }
+
     private void LoadSettings()
     {
         try
         {
             string[] p = File.ReadAllText(SettingsPath).Split(new[] { ' ', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             if (p.Length >= 2) { wanted1 = Parse(p[0]); wanted2 = Parse(p[1]); }
-            if (wanted1 < PowerPresets.MinWatts || wanted2 < wanted1) wanted1 = wanted2 = 0;
+            if (!ValidLimits(wanted1, wanted2)) wanted1 = wanted2 = 0;
         }
         catch (Exception) { }
     }

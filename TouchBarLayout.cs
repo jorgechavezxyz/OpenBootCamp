@@ -65,8 +65,8 @@ internal sealed class TouchBarLayout
     internal readonly SortedDictionary<string, List<TouchBarKey>> Apps = new SortedDictionary<string, List<TouchBarKey>>(StringComparer.OrdinalIgnoreCase);
     internal bool PartialUpdates;
 
-    internal static readonly int[] SystemPreset = { TouchBarActions.Esc, TouchBarActions.BrightnessSlider, TouchBarActions.VolumeDown,
-        TouchBarActions.Mute, TouchBarActions.VolumeUp, TouchBarActions.Previous, TouchBarActions.PlayPause, TouchBarActions.Next, TouchBarActions.Search };
+    internal static readonly int[] SystemPreset = { TouchBarActions.Esc, TouchBarActions.BrightnessSlider, TouchBarActions.VolumeSlider,
+        TouchBarActions.Mute, TouchBarActions.Previous, TouchBarActions.PlayPause, TouchBarActions.Next, TouchBarActions.Search };
     internal static readonly int[] FunctionPreset = { 1, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };
 
     internal static TouchBarLayout Default()
@@ -336,6 +336,7 @@ internal sealed class TouchBarState
     internal int InsertBefore = -1;     // insertion marker before this key (Count = after the last key)
     internal int SliderAction;          // non-zero while a slider is being dragged
     internal float SliderLevel;         // 0..1
+    internal int Expanded = -1;         // slider key opened as a compact slider (Control Strip style)
     internal bool FnLayer;              // the keys come from the Fn layer
 }
 
@@ -352,14 +353,10 @@ internal static class TouchBarRenderer
             return;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-        if (state != null && state.SliderAction != 0)
-        {
-            DrawSlider(g, bounds, state.SliderAction, state.SliderLevel, hardware);
-            return;
-        }
         float k = hardware ? 1 : Theme.Scale;
-        float gap = hardware ? 10 : 6 * k, radius = hardware ? 10 : 6 * k;
-        float inset = hardware ? 4 : 2 * k;
+        // Stock-like geometry: nearly full-height keys, narrow gaps, gently rounded corners.
+        float gap = hardware ? 8 : 5 * k, radius = hardware ? 8 : 5 * k;
+        float inset = hardware ? 2 : 1.5f * k;
         RectangleF[] cells = TouchBarLayout.Cells(bounds, keys);
         using (var font = new Font("Segoe UI Semibold", bounds.Height * (hardware ? 0.36f : 0.26f), GraphicsUnit.Pixel))
         {
@@ -390,25 +387,69 @@ internal static class TouchBarRenderer
                 using (var brush = new SolidBrush(Theme.Accent))
                     g.FillRectangle(brush, x - 1.5f * k, bounds.Top, 3 * k, bounds.Height);
             }
+            if (state != null && state.Expanded >= 0 && state.Expanded < keys.Count
+                && TouchBarActions.Kind(keys[state.Expanded].Action) == TouchBarKind.Slider)
+                DrawSliderPanel(g, bounds, keys, state, hardware, radius);
         }
     }
 
-    // A key cap: soft vertical shading, a hairline highlight along the top, brighter while pressed.
+    // Flat key like the stock Touch Bar: one solid gray, lighter while pressed.
+    private static readonly Color KeyIdle = Color.FromArgb(66, 66, 69), KeyDown = Color.FromArgb(118, 118, 122);
+
     private static void DrawKey(Graphics g, RectangleF key, float radius, bool pressed, bool highlight, float k)
     {
-        Color top = pressed ? Color.FromArgb(128, 128, 132) : highlight ? Color.FromArgb(78, 78, 82) : Color.FromArgb(62, 62, 66);
-        Color bottom = pressed ? Color.FromArgb(104, 104, 108) : highlight ? Color.FromArgb(60, 60, 64) : Color.FromArgb(44, 44, 47);
-        using (GraphicsPath path = RoundPath(key, radius))
-        {
-            using (var brush = new LinearGradientBrush(new RectangleF(key.X, key.Y - 1, key.Width, key.Height + 2), top, bottom, LinearGradientMode.Vertical))
-                g.FillPath(brush, path);
-            using (var pen = new Pen(Color.FromArgb(pressed ? 70 : 34, 255, 255, 255), Math.Max(1, k)))
-            {
-                g.SetClip(new RectangleF(key.X, key.Y, key.Width, key.Height * 0.5f));
-                g.DrawPath(pen, path);
-                g.ResetClip();
-            }
-        }
+        Theme.FillRound(g, pressed ? KeyDown : highlight ? Color.FromArgb(84, 84, 88) : KeyIdle, key, radius);
+    }
+
+    // ───────────── Compact slider (Control Strip style) ─────────────
+    // A slider key opens into a short slider over its neighbours: a close button, the icon and a
+    // thin track with a round knob. The host uses the same geometry for hit testing.
+
+    internal static void SliderPanel(RectangleF bounds, IList<TouchBarKey> keys, int index, bool hardware,
+        out RectangleF panel, out RectangleF close, out RectangleF track)
+    {
+        float k = hardware ? 1 : Theme.Scale, h = bounds.Height;
+        RectangleF[] cells = TouchBarLayout.Cells(bounds, keys);
+        float width = Math.Min(bounds.Width, Math.Max(h * 10, bounds.Width * 0.34f));
+        float center = cells[index].Left + cells[index].Width / 2;
+        float left = Math.Max(bounds.Left, Math.Min(bounds.Right - width, center - width / 2));
+        panel = new RectangleF(left, bounds.Top, width, h);
+        float inset = hardware ? 2 : 1.5f * k, gap = hardware ? 4 : 2.5f * k;
+        close = new RectangleF(left + gap, bounds.Top + inset, h * 1.15f, h - 2 * inset);
+        float trackLeft = close.Right + h * 1.05f, trackRight = panel.Right - h * 0.5f;
+        track = new RectangleF(trackLeft, bounds.Top, Math.Max(1, trackRight - trackLeft), h);
+    }
+
+    // Level (0..1) for a horizontal position within the track.
+    internal static float LevelAt(RectangleF track, float x)
+    {
+        return Math.Max(0, Math.Min(1, (x - track.Left) / track.Width));
+    }
+
+    private static void DrawSliderPanel(Graphics g, Rectangle bounds, IList<TouchBarKey> keys, TouchBarState state, bool hardware, float radius)
+    {
+        RectangleF panel, close, track;
+        SliderPanel(bounds, keys, state.Expanded, hardware, out panel, out close, out track);
+        float k = hardware ? 1 : Theme.Scale, h = bounds.Height;
+        using (var black = new SolidBrush(Color.Black))
+            g.FillRectangle(black, panel.X - 2, panel.Y, panel.Width + 4, panel.Height);
+        DrawKey(g, close, radius, false, false, k);
+        Theme.Glyph(g, "", h * 0.32f, Color.White, close, false);   // close (×)
+        int action = keys[state.Expanded].Action;
+        var icon = new RectangleF(close.Right + h * 0.1f, panel.Top, h * 0.85f, h);
+        Theme.Glyph(g, TouchBarActions.Glyphs[action], h * 0.42f, Color.FromArgb(235, 235, 235), icon, false);
+
+        float level = Math.Max(0, Math.Min(1, state.SliderLevel));
+        float thickness = Math.Max(3, h * 0.09f), cy = panel.Top + h / 2;
+        var rail = new RectangleF(track.Left, cy - thickness / 2, track.Width, thickness);
+        Theme.FillRound(g, Color.FromArgb(92, 92, 96), rail, thickness / 2);
+        float x = track.Left + track.Width * level;
+        Theme.FillRound(g, Color.White, new RectangleF(rail.Left, rail.Top, Math.Max(thickness, x - rail.Left), thickness), thickness / 2);
+        float knob = h * (state.SliderAction != 0 ? 0.5f : 0.44f);
+        using (var shadow = new SolidBrush(Color.FromArgb(110, 0, 0, 0)))
+            g.FillEllipse(shadow, x - knob / 2, cy - knob / 2 + 1.5f * k, knob, knob);
+        using (var white = new SolidBrush(Color.White))
+            g.FillEllipse(white, x - knob / 2, cy - knob / 2, knob, knob);
     }
 
     private static GraphicsPath RoundPath(RectangleF r, float radius)
@@ -496,31 +537,4 @@ internal static class TouchBarRenderer
         return status.PowerLineStatus == PowerLineStatus.Online ? percent + " ⚡" : percent;
     }
 
-    // While a slider is dragged it fills the whole bar: icon, track and percentage.
-    private static void DrawSlider(Graphics g, Rectangle bounds, int action, float level, bool hardware)
-    {
-        float k = hardware ? 1 : Theme.Scale;
-        float h = bounds.Height;
-        level = Math.Max(0, Math.Min(1, level));
-        var icon = new RectangleF(bounds.Left + 10 * k, bounds.Top, h * 1.4f, h);
-        Theme.Glyph(g, TouchBarActions.Glyphs[action], h * 0.5f, Color.White, icon, false);
-        float trackLeft = icon.Right + 16 * k, trackRight = bounds.Right - h * 2.2f;
-        float trackHeight = Math.Max(4, h * 0.14f), cy = bounds.Top + h / 2;
-        var track = new RectangleF(trackLeft, cy - trackHeight / 2, Math.Max(1, trackRight - trackLeft), trackHeight);
-        Theme.FillRound(g, Color.FromArgb(80, 80, 80), track, trackHeight / 2);
-        var fill = new RectangleF(track.Left, track.Top, Math.Max(trackHeight, track.Width * level), trackHeight);
-        Theme.FillRound(g, Color.White, fill, trackHeight / 2);
-        float knob = h * 0.58f;
-        float kx = track.Left + track.Width * level;
-        using (var shadow = new SolidBrush(Color.FromArgb(90, 0, 0, 0)))
-            g.FillEllipse(shadow, kx - knob / 2 - 1, cy - knob / 2 + 2 * k, knob + 2, knob + 2);
-        using (var brush = new SolidBrush(Color.White))
-            g.FillEllipse(brush, kx - knob / 2, cy - knob / 2, knob, knob);
-        using (var ring = new Pen(Color.FromArgb(150, 150, 155), Math.Max(1, 1.5f * k)))
-            g.DrawEllipse(ring, kx - knob / 2, cy - knob / 2, knob, knob);
-        using (var font = new Font("Segoe UI Semibold", h * (hardware ? 0.36f : 0.3f), GraphicsUnit.Pixel))
-            TextRenderer.DrawText(g, ((int)Math.Round(level * 100)).ToString(CultureInfo.CurrentCulture) + "%", font,
-                Rectangle.Round(new RectangleF(trackRight + 8 * k, bounds.Top, bounds.Right - trackRight - 12 * k, h)), Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-    }
 }
