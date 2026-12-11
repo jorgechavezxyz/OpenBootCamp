@@ -97,6 +97,15 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM ' + Name, '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+procedure MfcQuiet(Root: Integer; const Key: String);
+begin
+  RegWriteDWordValue(Root, Key, 'UpdateChecker_Auto', 0);
+  RegWriteStringValue(Root, Key, 'UpdateChecker_NextCheck', '2099-12-31T00:00:00');
+  RegWriteStringValue(Root, Key, 'UpdateChecker_SkipVersion', '99.99.99');
+  RegWriteDWordValue(Root, Key, 'RateOnMacupdateSkip', 1);
+  RegWriteDWordValue(Root, Key, 'AppFirstRun', 0);
+end;
+
 // Macs Fan Control is installed only for its SMC driver: remove its shortcuts, never let the
 // app run (its own fan control would fight openbootcamp's), keep it listed in Settings > Apps.
 procedure HideMacsFanControl;
@@ -111,6 +120,10 @@ begin
   DeleteFile(ExpandConstant('{sys}\config\systemprofile\Desktop\MacsFanControl.lnk'));
   RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MacsFanControl');
   RegDeleteValue(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MacsFanControl');
+  // If anyone ever opens the app: no automatic update checks, no update or rating prompts,
+  // no first-run tour. Set for the installing user and for SYSTEM (its setup ran as SYSTEM).
+  MfcQuiet(HKCU, 'Software\CrystalIDEA Software\Macs Fan Control');
+  MfcQuiet(HKU, 'S-1-5-18\Software\CrystalIDEA Software\Macs Fan Control');
   // The driver service is demand-start; openbootcamp starts it when it needs it.
   Exec(ExpandConstant('{sys}\sc.exe'), 'config AppleSMC start= demand', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
