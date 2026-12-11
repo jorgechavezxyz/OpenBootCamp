@@ -12,12 +12,12 @@ internal sealed partial class ControlPanel
     {
         if (preview) return;
         appGuard = new Timer { Interval = 1500 };
-        appGuard.Tick += delegate { CloseConflictingApps(); };
+        appGuard.Tick += delegate { CloseConflictingApps(false); };
         appGuard.Start();
-        CloseConflictingApps();
+        CloseConflictingApps(true);   // Macs Fan Control already open when openbootcamp starts
     }
 
-    private void CloseConflictingApps()
+    private void CloseConflictingApps(bool atStartup)
     {
         int session = Process.GetCurrentProcess().SessionId;
         bool closed = false;
@@ -32,7 +32,7 @@ internal sealed partial class ControlPanel
         }
         if (closed && trayIcon != null)
             trayIcon.ShowBalloonTip(8000, "Macs Fan Control was closed",
-                "It controls the same fans as openbootcamp and would interfere with it. Quit openbootcamp first to use Macs Fan Control.",
+                (atStartup ? "openbootcamp closed it when starting. " : "") + "It controls the same fans as openbootcamp and would interfere with it. Quit openbootcamp first to use Macs Fan Control.",
                 ToolTipIcon.Warning);
     }
 

@@ -297,7 +297,8 @@ internal sealed partial class ControlPanel : Form
         touchValue = Place(body, new Caption("Backlight: —", 9.5f), M, y, 110, 26);
         touchSlider = Place(body, new Slider { Minimum = 0, Maximum = 2, Step = 1, Value = 2, AccessibleName = "Touch Bar brightness" }, M + 106, y, W - 106, 26);
         touchSlider.ValueChanged += delegate { touchValue.Text = "Backlight: " + TouchBarLevels[touchSlider.Value]; };
-        touchSlider.Committed += async delegate { await ApplyTouchBarBrightness(); };
+        // Applied live while dragging (only when the level changes), not just on release.
+        touchSlider.ValueChanged += async delegate { await ApplyTouchBarBrightness(); };
         y += 30;
         var customize = Place(body, SmallButton("\uE8A7", "Customize"), M, y, (W - 6) / 2, 32);
         customize.Click += delegate { ShowTouchBarCustomizer(); };
@@ -723,6 +724,7 @@ internal sealed partial class ControlPanel : Form
             });
             if (touchSlider.IsDisposed) return;
             touchSlider.Value = mode == TouchBarBacklightMode.Off ? 0 : mode == TouchBarBacklightMode.Full ? 2 : 1;
+            appliedBacklight = touchSlider.Value;
             touchValue.Text = "Backlight: " + TouchBarLevels[touchSlider.Value];
         }
         catch (Exception)
@@ -733,22 +735,34 @@ internal sealed partial class ControlPanel : Form
         }
     }
 
+    private int appliedBacklight = -1, wantedBacklight = -1;
+    private bool applyingBacklight;
+
+    // Sends the slider level to the Touch Bar. While a write is in flight, newer values are
+    // coalesced so dragging never queues up stale writes.
     private async Task ApplyTouchBarBrightness()
     {
         if (preview) return;
-        var mode = new[] { TouchBarBacklightMode.Off, TouchBarBacklightMode.Dim, TouchBarBacklightMode.Full }[touchSlider.Value];
-        touchSlider.Enabled = false;
+        wantedBacklight = touchSlider.Value;
+        if (applyingBacklight) return;
+        applyingBacklight = true;
         try
         {
-            await Task.Run(delegate
+            while (wantedBacklight != appliedBacklight)
             {
-                using (var backlight = TouchBarBacklight.Open())
-                    backlight.SetMode(mode);
-            });
-            status.Text = "Touch Bar brightness set to " + TouchBarLevels[touchSlider.Value].ToLowerInvariant() + ".";
+                int level = wantedBacklight;
+                var mode = new[] { TouchBarBacklightMode.Off, TouchBarBacklightMode.Dim, TouchBarBacklightMode.Full }[level];
+                await Task.Run(delegate
+                {
+                    using (var backlight = TouchBarBacklight.Open())
+                        backlight.SetMode(mode);
+                });
+                appliedBacklight = level;
+                status.Text = "Touch Bar brightness set to " + TouchBarLevels[level].ToLowerInvariant() + ".";
+            }
         }
-        catch (Exception ex) { status.Text = ex.Message; }
-        finally { if (!touchSlider.IsDisposed) touchSlider.Enabled = true; }
+        catch (Exception ex) { status.Text = ex.Message; appliedBacklight = -1; }
+        finally { applyingBacklight = false; }
     }
 
     // ───────────────────────────── Battery ─────────────────────────────
