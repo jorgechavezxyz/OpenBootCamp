@@ -43,6 +43,7 @@ Source: "{#Out}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Out}\IntelMSR.bin"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "install-mfc-hidden.ps1"; Flags: dontcopy
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
@@ -79,11 +80,11 @@ begin
   Result := '';
 end;
 
-procedure RunOrWarn(const FileName, Params, What: String);
+procedure RunOrWarn(const FileName, Params, What: String; Show: Integer);
 var
   Code: Integer;
 begin
-  if not Exec(FileName, Params, '', SW_SHOW, ewWaitUntilTerminated, Code) then
+  if not Exec(FileName, Params, '', Show, ewWaitUntilTerminated, Code) then
     MsgBox(What + ' could not be started: ' + SysErrorMessage(Code), mbError, MB_OK)
   else if (Code <> 0) and (Code <> 3010) then
     Log(What + ' exited with code ' + IntToStr(Code));
@@ -107,6 +108,7 @@ begin
   DelTree(ExpandConstant('{userprograms}\Macs Fan Control'), True, True, True);
   DeleteFile(ExpandConstant('{commondesktop}\MacsFanControl.lnk'));
   DeleteFile(ExpandConstant('{userdesktop}\MacsFanControl.lnk'));
+  DeleteFile(ExpandConstant('{sys}\config\systemprofile\Desktop\MacsFanControl.lnk'));
   RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MacsFanControl');
   RegDeleteValue(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Run', 'MacsFanControl');
   // The driver service is demand-start; openbootcamp starts it when it needs it.
@@ -150,15 +152,17 @@ begin
   if CurStep = ssPostInstall then
   begin
     if WizardIsTaskSelected('pawnio') and FileExists(ExpandConstant('{tmp}\PawnIO_setup.exe')) then
-      RunOrWarn(ExpandConstant('{tmp}\PawnIO_setup.exe'), '', 'The PawnIO installer');
+      RunOrWarn(ExpandConstant('{tmp}\PawnIO_setup.exe'), '', 'The PawnIO installer', SW_SHOW);
     if WizardIsTaskSelected('mfc') and FileExists(ExpandConstant('{tmp}\macsfancontrol_setup.exe')) then
     begin
       // A loaded driver can't be replaced; stop it first.
       Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
       KillProcess('MacsFanControl.exe');
-      RunOrWarn(ExpandConstant('{tmp}\macsfancontrol_setup.exe'),
-        '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /TASKS=""', 'The Macs Fan Control installer');
-      Sleep(2000);
+      // Run its setup as SYSTEM so the app it launches never appears on the user's desktop.
+      ExtractTemporaryFile('install-mfc-hidden.ps1');
+      RunOrWarn(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+        '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ExpandConstant('{tmp}\install-mfc-hidden.ps1') +
+        '" -Setup "' + ExpandConstant('{tmp}\macsfancontrol_setup.exe') + '"', 'The Macs Fan Control installer', SW_HIDE);
       HideMacsFanControl;
     end;
   end;
