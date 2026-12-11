@@ -66,6 +66,26 @@ internal sealed partial class ControlPanel : Form
         return new[] { 20, 25, 35, 50, 65, 80, 90, 100 };
     }
 
+    private const string InstanceName = @"Local\openbootcamp.ui";
+    private const string ShowEventName = @"Local\openbootcamp.show";
+    private System.Threading.EventWaitHandle showEvent;
+    private System.Threading.RegisteredWaitHandle showWait;
+
+    // Lets a second launch bring this window up.
+    private void ListenForShow()
+    {
+        if (preview) return;
+        try
+        {
+            showEvent = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, ShowEventName);
+            showWait = System.Threading.ThreadPool.RegisterWaitForSingleObject(showEvent, delegate
+            {
+                try { BeginInvoke((Action)OpenFromTray); } catch (InvalidOperationException) { }
+            }, null, -1, false);
+        }
+        catch (Exception) { }
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -86,7 +106,30 @@ internal sealed partial class ControlPanel : Form
         }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var panel = new ControlPanel(Array.IndexOf(args, "--preview") >= 0))
+        bool preview = Array.IndexOf(args, "--preview") >= 0;
+        System.Threading.Mutex instance = null;
+        if (!preview)
+        {
+            // One openbootcamp per session: a second launch just opens the running one.
+            bool created;
+            instance = new System.Threading.Mutex(true, InstanceName, out created);
+            if (!created)
+            {
+                // An elevated relaunch (--read-fans) waits for the copy it replaces to exit.
+                bool acquired = false;
+                if (Array.IndexOf(args, "--read-fans") >= 0)
+                    try { acquired = instance.WaitOne(10000); } catch (System.Threading.AbandonedMutexException) { acquired = true; }
+                if (!acquired)
+                {
+                    try { using (var show = System.Threading.EventWaitHandle.OpenExisting(ShowEventName)) show.Set(); }
+                    catch (Exception) { }
+                    instance.Dispose();
+                    return;
+                }
+            }
+        }
+        using (instance)
+        using (var panel = new ControlPanel(preview))
         {
             if (Array.IndexOf(args, "--touch-bar") >= 0)
                 panel.Shown += delegate { panel.ShowTouchBarCustomizer(); };
@@ -137,6 +180,8 @@ internal sealed partial class ControlPanel : Form
             ClientSize = new Size(ClientSize.Width + SystemInformation.VerticalScrollBarWidth, available);
         if (!preview)
             SetUpTray();
+            ListenForShow();
+            StartAppGuard();
         Shown += async delegate { await InitialLoad(); };
     }
 
@@ -490,7 +535,7 @@ internal sealed partial class ControlPanel : Form
                 }))
                 {
                     if (process != null)
-                        Close();
+                        Quit();   // the elevated copy replaces this one
                 }
             }
             catch (Win32Exception ex)
@@ -821,6 +866,10 @@ internal sealed partial class ControlPanel : Form
 
     protected override void WndProc(ref Message message)
     {
+        // Sign-out, shutdown or an installer (Restart Manager) closing apps: exit for real, so the
+        // tray icon is removed instead of being left behind as a ghost when the process is ended.
+        if (message.Msg == 0x0011 /* WM_QUERYENDSESSION */)
+            quitting = true;
         const int PowerBroadcast = 0x0218;
         const int Suspend = 0x0004;
         const int PowerStatusChange = 0x000A;
@@ -845,6 +894,8 @@ internal sealed partial class ControlPanel : Form
             if (refreshTimer != null)
                 refreshTimer.Dispose();
         }
+        if (disposing) StopAppGuard();
+        if (disposing && showWait != null) { showWait.Unregister(null); showEvent.Dispose(); showWait = null; }
         if (disposing && trayIcon != null)
         {
             trayIcon.Visible = false;
