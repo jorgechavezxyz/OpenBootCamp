@@ -182,7 +182,7 @@ internal sealed partial class ControlPanel : Form
             SetUpTray();
             ListenForShow();
             StartAppGuard();
-        Shown += async delegate { await InitialLoad(); };
+        Shown += async delegate { await InitialLoad(); UpdateHero(); };
     }
 
     private static string FriendlyModel(string id)
@@ -236,83 +236,106 @@ internal sealed partial class ControlPanel : Form
         return b;
     }
 
-    // Compact tray panel (about 400 x 600 at 100 % scale), in the spirit of G-Helper.
+    // Compact tray panel in the spirit of G-Helper: a header with live readings, then one card per section.
+    private Hero hero;
+
+    private static Card NewCard(Control body, int y)
+    {
+        return Place(body, new Card(), Margin_, y, ContentWidth, 10);
+    }
+
+    private static int EndCard(Card card, int innerBottom)
+    {
+        card.Height = innerBottom + Card.Pad;
+        return card.Bottom + 10;
+    }
+
     private int BuildMain(Panel body)
     {
-        const int M = Margin_, W = ContentWidth;
-        int y = 12;
+        const int M = Margin_, W = ContentWidth, P = Card.Pad, IW = ContentWidth - 2 * Card.Pad;
+        int y = 14;
 
-        // Power mode
-        powerHeader = Place(body, SmallHeader("\uE7F8", "Power: —"), M, y, W, 26);
-        y += 30;
-        string[] modeGlyphs = { "\uE708", "\uEC49", "\uE945", "\uE713" };
+        hero = Place(body, new Hero(FriendlyModel(model)), M + 2, y, W - 2, 44);
+        y += 44 + 12;
+
+        // ── Performance: power mode, CPU watts, Turbo Boost
+        Card perf = NewCard(body, y);
+        int cy = P - 2;
+        powerHeader = Place(perf, SmallHeader("", "Power: —"), P, cy, IW, 26);
+        cy += 32;
+        string[] modeGlyphs = { "", "", "", "" };
         string[] modeShort = { "Quiet", "Balanced", "Turbo", "Custom" };
         for (int i = 0; i < modeTiles.Length; i++)
         {
             int mode = i;
-            int x = M + i * (W + 6) / 4;
-            modeTiles[i] = Place(body, SmallTile(modeGlyphs[i], modeShort[i]), x, y, (W + 6) / 4 - 6, 56);
+            int x = P + i * (IW + 6) / 4;
+            modeTiles[i] = Place(perf, SmallTile(modeGlyphs[i], modeShort[i]), x, cy, (IW + 6) / 4 - 6, 54);
             modeTiles[i].Click += async delegate { await SelectPowerMode(mode); };
         }
-        y += 56 + 12;
-
-        // Fans
-        fanHeader = Place(body, SmallHeader("\uE9CA", "Fans: Auto"), M, y, W, 26);
-        y += 30;
-        string[] fanGlyphs = { "\uE7E8", "\uE945", "\uE9D2" };
-        for (int i = 0; i < fanTiles.Length; i++)
-        {
-            int mode = i;
-            int x = M + i * (W + 6) / 3;
-            fanTiles[i] = Place(body, SmallTile(fanGlyphs[i], FanModeNames[i]), x, y, (W + 6) / 3 - 6, 50);
-            fanTiles[i].Click += async delegate { await SelectFanMode(mode); };
-        }
-        fanTiles[0].Selected = true;
-        y += 50 + 6;
-        fanStatus = Place(body, new Caption("", 8.5f, Theme.Muted), M, y, W - 212, 30);
-        coolingButton = Place(body, SmallButton("\uE72C", "Set up"), M + W - 206, y, 120, 30);
-        coolingButton.Click += async delegate { await CoolingButtonClicked(); };
-        var curves = Place(body, SmallButton("\uE9D2", "Curves"), M + W - 80, y, 80, 30);
-        curves.Click += delegate { ShowFansAndPower(); };
-        y += 30 + 10;
-        y = Divider(body, y);
-
-        // CPU limit
-        cpuHeader = Place(body, SmallHeader("\uE9D9", "CPU Power"), M, y, W, 26);
-        y += 28;
-        cpuSlider = Place(body, new Slider { Minimum = PowerPresets.MinWatts, Maximum = 64, Value = 28, AccessibleName = "Sustained CPU power limit" }, M - 4, y, W - 50, 26);
-        cpuValue = Place(body, new Caption("— %", 10.5f), M + W - 48, y - 2, 48, 30);
+        cy += 54 + 12;
+        cpuHeader = Place(perf, new Header("", "CPU power") { DetailSize = 8.5f, Font = new Font("Segoe UI", 9.5f) }, P, cy, IW, 22);
+        cy += 24;
+        cpuSlider = Place(perf, new Slider { Minimum = PowerPresets.MinWatts, Maximum = 64, Value = 28, AccessibleName = "Sustained CPU power limit" }, P - 4, cy, IW - 46, 26);
+        cpuValue = Place(perf, new Caption("—", 10f), P + IW - 46, cy - 2, 46, 30);
         cpuValue.TextAlign = ContentAlignment.MiddleRight;
         cpuSlider.ValueChanged += delegate { cpuValue.Text = cpuSlider.Value + " W"; };
         cpuSlider.Committed += async delegate { await ApplyCpuSlider(); };
-        y += 30 + 6;
-        boostCheck = Place(body, new Check("Turbo Boost (CPU above base clock)") { Font = new Font("Segoe UI", 9.5f) }, M, y - 4, W, 28);
+        cy += 32;
+        boostCheck = Place(perf, new Check("Turbo Boost") { Font = new Font("Segoe UI", 9.5f) }, P, cy, IW, 26);
         boostCheck.CheckedChanged += delegate { BoostToggled(); };
-        y += 28;
-        y = Divider(body, y);
+        cy += 26;
+        y = EndCard(perf, cy);
 
-        // Touch Bar
-        touchHeader = Place(body, SmallHeader("\uE765", "Touch Bar"), M, y, W, 26);
-        y += 28;
-        touchValue = Place(body, new Caption("Backlight: —", 9.5f), M, y, 110, 26);
-        touchSlider = Place(body, new Slider { Minimum = 0, Maximum = 2, Step = 1, Value = 2, AccessibleName = "Touch Bar brightness" }, M + 106, y, W - 106, 26);
+        // ── Fans
+        Card fans = NewCard(body, y);
+        cy = P - 2;
+        fanHeader = Place(fans, SmallHeader("", "Fans: Auto"), P, cy, IW, 26);
+        cy += 32;
+        string[] fanGlyphs = { "", "", "" };
+        for (int i = 0; i < fanTiles.Length; i++)
+        {
+            int mode = i;
+            int x = P + i * (IW + 6) / 3;
+            fanTiles[i] = Place(fans, SmallTile(fanGlyphs[i], FanModeNames[i]), x, cy, (IW + 6) / 3 - 6, 50);
+            fanTiles[i].Click += async delegate { await SelectFanMode(mode); };
+        }
+        fanTiles[0].Selected = true;
+        cy += 50 + 8;
+        fanStatus = Place(fans, new Caption("", 8.5f, Theme.Muted), P, cy, IW, 20);
+        cy += 24;
+        coolingButton = Place(fans, SmallButton("", "Set up"), P, cy, (IW - 6) / 2, 30);
+        coolingButton.Click += async delegate { await CoolingButtonClicked(); };
+        var curves = Place(fans, SmallButton("", "Fan curves"), P + (IW + 6) / 2, cy, (IW - 6) / 2, 30);
+        curves.Click += delegate { ShowFansAndPower(); };
+        cy += 30;
+        y = EndCard(fans, cy);
+
+        // ── Touch Bar
+        Card touch = NewCard(body, y);
+        cy = P - 2;
+        touchHeader = Place(touch, SmallHeader("", "Touch Bar"), P, cy, IW, 26);
+        cy += 30;
+        touchValue = Place(touch, new Caption("Backlight: —", 9f, Theme.Muted), P, cy, 112, 26);
+        touchSlider = Place(touch, new Slider { Minimum = 0, Maximum = 2, Step = 1, Value = 2, AccessibleName = "Touch Bar brightness" }, P + 108, cy, IW - 108, 26);
         touchSlider.ValueChanged += delegate { touchValue.Text = "Backlight: " + TouchBarLevels[touchSlider.Value]; };
         // Applied live while dragging (only when the level changes), not just on release.
         touchSlider.ValueChanged += async delegate { await ApplyTouchBarBrightness(); };
-        y += 30;
-        var customize = Place(body, SmallButton("\uE8A7", "Customize"), M, y, (W - 6) / 2, 32);
+        cy += 32;
+        var customize = Place(touch, SmallButton("", "Customize"), P, cy, (IW - 6) / 2, 32);
         customize.Click += delegate { ShowTouchBarCustomizer(); };
-        touchSetup = Place(body, SmallButton("\uE90F", "Set up"), M + (W + 6) / 2, y, (W - 6) / 2, 32);
+        touchSetup = Place(touch, SmallButton("", "Set up"), P + (IW + 6) / 2, cy, (IW - 6) / 2, 32);
         touchSetup.Enabled = !preview;
         touchSetup.Click += async delegate { await TouchBarSetupClicked(); };
-        y += 32 + 10;
-        y = Divider(body, y);
+        cy += 32;
+        y = EndCard(touch, cy);
 
-        // Battery
-        batteryHeader = Place(body, SmallHeader("\uE83F", "Battery"), M, y, W, 26);
-        y += 28;
-        batteryDetail = Place(body, new Caption("Reading battery health…", 9f, Theme.Muted), M, y, W - 128, 30);
-        var limit = Place(body, SmallButton("\uE72E", "Charge limit"), M + W - 122, y, 122, 30);
+        // ── Battery
+        Card battery = NewCard(body, y);
+        cy = P - 2;
+        batteryHeader = Place(battery, SmallHeader("", "Battery"), P, cy, IW, 26);
+        cy += 30;
+        batteryDetail = Place(battery, new Caption("Reading battery health…", 8.5f, Theme.Muted), P, cy, IW - 128, 32);
+        var limit = Place(battery, SmallButton("", "Charge limit"), P + IW - 122, cy, 122, 30);
         limit.Enabled = !preview && coolingSupported;
         limit.Click += async delegate
         {
@@ -320,14 +343,15 @@ internal sealed partial class ControlPanel : Form
             try { await ShowChargeLimit(); }
             finally { if (!limit.IsDisposed) limit.Enabled = true; }
         };
-        y += 30 + 8;
+        cy += 32;
+        y = EndCard(battery, cy);
 
-        status = Place(body, new Caption("", 8.5f, Theme.Muted), M, y, W, 32);
+        status = Place(body, new Caption("", 8.5f, Theme.Muted), M + 4, y - 2, W - 8, 30);
         status.TextAlign = ContentAlignment.TopLeft;
-        y += 34;
+        y += 30;
 
         // Footer: settings menu, tools, about, quit
-        string[] glyphs = { "\uE713", "\uE90F", "\uE946", "\uE7E8" };
+        string[] glyphs = { "", "", "", "" };
         string[] names = { "Settings", "Tools", "About", "Quit" };
         var footer = new FlatButton[4];
         for (int i = 0; i < 4; i++)
@@ -336,12 +360,13 @@ internal sealed partial class ControlPanel : Form
         footer[1].Click += delegate { ShowTools(); };
         footer[2].Click += delegate { ShowAbout(); };
         footer[3].Click += delegate { Quit(); };
-        y += 32 + 12;
+        y += 32 + 14;
 
         refreshTimer = new Timer { Interval = 3000 };
         refreshTimer.Tick += async delegate
         {
             if (Visible && !preview) await RefreshTdp();
+            UpdateHero();
             if (autoRefreshCooling && Visible && coolingReady && !readingFans && fanControlStop == null)
                 await RefreshCooling(false);
         };

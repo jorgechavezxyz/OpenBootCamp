@@ -12,10 +12,10 @@ using System.Windows.Forms;
 // already follow the system DPI.
 internal static class Theme
 {
-    internal static readonly Color Window = Color.FromArgb(32, 32, 32);
-    internal static readonly Color Card = Color.FromArgb(39, 39, 39);
-    internal static readonly Color Tile = Color.FromArgb(48, 48, 48);
-    internal static readonly Color TileHover = Color.FromArgb(58, 58, 58);
+    internal static readonly Color Window = Color.FromArgb(22, 22, 24);
+    internal static readonly Color Card = Color.FromArgb(34, 34, 37);
+    internal static readonly Color Tile = Color.FromArgb(46, 46, 50);
+    internal static readonly Color TileHover = Color.FromArgb(58, 58, 63);
     internal static readonly Color Border = Color.FromArgb(62, 62, 62);
     internal static readonly Color Divider = Color.FromArgb(52, 52, 52);
     internal static readonly Color Accent = Color.FromArgb(56, 160, 245);
