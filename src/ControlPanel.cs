@@ -132,6 +132,11 @@ internal sealed partial class ControlPanel : Form
             Environment.ExitCode = TouchBarSnapshot.Run(args);
             return;
         }
+        if (args.Length > 1 && args[0] == "--service-log")
+        {
+            try { Environment.ExitCode = Probes.CopyServiceLog(args[1]); } catch (Exception) { Environment.ExitCode = 1; }
+            return;
+        }
         if (args.Length > 1 && args[0] == "--boot-entries")
         {
             try { Environment.ExitCode = MacBoot.WriteEntries(args[1]); } catch (Exception) { Environment.ExitCode = 1; }

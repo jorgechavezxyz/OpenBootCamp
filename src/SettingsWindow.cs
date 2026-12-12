@@ -122,22 +122,9 @@ internal sealed partial class ControlPanel
 
             Place(dialog, new Caption("Diagnostics", 10, Theme.Muted), M, y, W, 22);
             y += 28;
-            var copy = Place(dialog, new FlatButton("\uE8C8", "Copy diagnostic report"), M, y, 230, 36);
-            var note = Place(dialog, new Caption("Paste it into a GitHub issue when something doesn't work.", 9, Theme.Muted), M + 240, y - 4, W - 240, 44);
-            copy.Click += async delegate
-            {
-                copy.Enabled = false;
-                note.Text = "Collecting…";
-                string touch = touchBarPath == null ? null
-                    : touchBarHost != null ? touchBarHost.Status + (touchBarHost.FnSupported ? " Fn key tracked." : "") : "Windows driver installed";
-                string text;
-                try { text = await System.Threading.Tasks.Task.Run(() => FullReport(touch)); }
-                catch (Exception ex) { text = "Report unavailable. " + ex.Message; }
-                if (dialog.IsDisposed) return;
-                copy.Enabled = true;
-                try { Clipboard.SetText(text); note.Text = "Copied. Paste it into your issue or message."; }
-                catch (System.Runtime.InteropServices.ExternalException) { note.Text = "The clipboard is busy. Try again."; }
-            };
+            var copy = Place(dialog, new FlatButton("\uE8C8", "Diagnostic report\u2026"), M, y, 230, 36);
+            var note = Place(dialog, new Caption("Probes the hardware and opens a GitHub issue when something doesn't work.", 9, Theme.Muted), M + 240, y - 4, W - 240, 44);
+            copy.Click += delegate { ShowDiagnostics(); };
             y += 56;
 
             var close = Place(dialog, new FlatButton(null, "Done", true), M + W - 120, y, 120, 36);
