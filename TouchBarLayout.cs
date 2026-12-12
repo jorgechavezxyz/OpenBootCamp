@@ -338,6 +338,7 @@ internal sealed class TouchBarState
     internal float SliderLevel;         // 0..1
     internal int Expanded = -1;         // slider key opened as a compact slider (Control Strip style)
     internal bool FnLayer;              // the keys come from the Fn layer
+    internal float Open = 1;            // slider panel opening animation, 0..1
 }
 
 internal static class TouchBarRenderer
@@ -355,10 +356,10 @@ internal static class TouchBarRenderer
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         float k = hardware ? 1 : Theme.Scale;
         // Stock-like geometry: nearly full-height keys, narrow gaps, gently rounded corners.
-        float gap = hardware ? 8 : 5 * k, radius = hardware ? 8 : 5 * k;
-        float inset = hardware ? 2 : 1.5f * k;
+        float gap = hardware ? 6 : 4 * k, radius = hardware ? 8 : 5 * k;
+        float inset = hardware ? 1 : 1f * k;
         RectangleF[] cells = TouchBarLayout.Cells(bounds, keys);
-        using (var font = new Font("Segoe UI Semibold", bounds.Height * (hardware ? 0.36f : 0.26f), GraphicsUnit.Pixel))
+        using (var font = new Font("Segoe UI Semibold", bounds.Height * (hardware ? 0.42f : 0.3f), GraphicsUnit.Pixel))
         {
             for (int i = 0; i < keys.Count; i++)
             {
@@ -411,13 +412,30 @@ internal static class TouchBarRenderer
     internal static void SliderPanel(RectangleF bounds, IList<TouchBarKey> keys, int index, bool hardware,
         out RectangleF panel, out RectangleF close, out RectangleF track)
     {
+        SliderPanel(bounds, keys, index, hardware, 1, out panel, out close, out track);
+    }
+
+    // open (0..1) grows the panel out of the tapped key. The panel always covers whole keys,
+    // so no half-hidden key edges show beside it.
+    internal static void SliderPanel(RectangleF bounds, IList<TouchBarKey> keys, int index, bool hardware, float open,
+        out RectangleF panel, out RectangleF close, out RectangleF track)
+    {
         float k = hardware ? 1 : Theme.Scale, h = bounds.Height;
         RectangleF[] cells = TouchBarLayout.Cells(bounds, keys);
-        float width = Math.Min(bounds.Width, Math.Max(h * 10, bounds.Width * 0.34f));
+        float want = Math.Min(bounds.Width, Math.Max(h * 10, bounds.Width * 0.34f));
         float center = cells[index].Left + cells[index].Width / 2;
-        float left = Math.Max(bounds.Left, Math.Min(bounds.Right - width, center - width / 2));
-        panel = new RectangleF(left, bounds.Top, width, h);
-        float inset = hardware ? 2 : 1.5f * k, gap = hardware ? 4 : 2.5f * k;
+        float l = Math.Max(bounds.Left, Math.Min(bounds.Right - want, center - want / 2)), r = l + want;
+        float left = cells[index].Left, right = cells[index].Right;
+        foreach (RectangleF c in cells)
+        {
+            if (c.Right > l + 1 && c.Left < left) left = c.Left;
+            if (c.Left < r - 1 && c.Right > right) right = c.Right;
+        }
+        open = Math.Max(0, Math.Min(1, open));
+        left = cells[index].Left + (left - cells[index].Left) * open;
+        right = cells[index].Right + (right - cells[index].Right) * open;
+        panel = new RectangleF(left, bounds.Top, right - left, h);
+        float inset = hardware ? 1 : 1f * k, gap = hardware ? 3 : 2f * k;
         close = new RectangleF(left + gap, bounds.Top + inset, h * 1.15f, h - 2 * inset);
         float trackLeft = close.Right + h * 1.05f, trackRight = panel.Right - h * 0.5f;
         track = new RectangleF(trackLeft, bounds.Top, Math.Max(1, trackRight - trackLeft), h);
@@ -432,15 +450,17 @@ internal static class TouchBarRenderer
     private static void DrawSliderPanel(Graphics g, Rectangle bounds, IList<TouchBarKey> keys, TouchBarState state, bool hardware, float radius)
     {
         RectangleF panel, close, track;
-        SliderPanel(bounds, keys, state.Expanded, hardware, out panel, out close, out track);
+        SliderPanel(bounds, keys, state.Expanded, hardware, state.Open, out panel, out close, out track);
         float k = hardware ? 1 : Theme.Scale, h = bounds.Height;
         using (var black = new SolidBrush(Color.Black))
-            g.FillRectangle(black, panel.X - 2, panel.Y, panel.Width + 4, panel.Height);
+            g.FillRectangle(black, panel.X, panel.Y, panel.Width, panel.Height);
+        if (track.Width < h) return;   // still opening: just the growing panel
+        g.SetClip(panel);
         DrawKey(g, close, radius, false, false, k);
         Theme.Glyph(g, "", h * 0.32f, Color.White, close, false);   // close (×)
         int action = keys[state.Expanded].Action;
         var icon = new RectangleF(close.Right + h * 0.1f, panel.Top, h * 0.85f, h);
-        Theme.Glyph(g, TouchBarActions.Glyphs[action], h * 0.42f, Color.FromArgb(235, 235, 235), icon, false);
+        Theme.Glyph(g, TouchBarActions.Glyphs[action], h * 0.55f, Color.FromArgb(235, 235, 235), icon, false);
 
         float level = Math.Max(0, Math.Min(1, state.SliderLevel));
         float thickness = Math.Max(3, h * 0.09f), cy = panel.Top + h / 2;
@@ -453,6 +473,7 @@ internal static class TouchBarRenderer
             g.FillEllipse(shadow, x - knob / 2, cy - knob / 2 + 1.5f * k, knob, knob);
         using (var white = new SolidBrush(Color.White))
             g.FillEllipse(white, x - knob / 2, cy - knob / 2, knob, knob);
+        g.ResetClip();
     }
 
     private static GraphicsPath RoundPath(RectangleF r, float radius)
@@ -553,7 +574,7 @@ internal static class TouchBarRenderer
             text = item.Caption;
 
         string glyph = TouchBarActions.Glyphs[action];
-        float glyphSize = key.Height * (hardware ? 0.55f : 0.52f) * TouchBarActions.GlyphScale(action);
+        float glyphSize = key.Height * (hardware ? 0.7f : 0.62f) * TouchBarActions.GlyphScale(action);
         if (text == null)
         {
             Theme.Glyph(g, glyph, glyphSize, Color.White, key, false);
@@ -584,4 +605,44 @@ internal static class TouchBarRenderer
         return status.PowerLineStatus == PowerLineStatus.Online ? percent + " ⚡" : percent;
     }
 
+}
+
+// Developer check: openbootcamp.exe --render-touch-bar out.png [layout file]
+// Saves the hardware frame (2170 x 60) in several states, stacked, to look at the rendering.
+internal static class TouchBarSnapshot
+{
+    internal static int Run(string[] args)
+    {
+        TouchBarLayout layout = args.Length > 2 ? TouchBarLayout.Read(args[2]) : TouchBarLayout.Default();
+        var rows = new List<Tuple<IList<TouchBarKey>, TouchBarState>>();
+        rows.Add(Tuple.Create((IList<TouchBarKey>)layout.Main, new TouchBarState()));
+        rows.Add(Tuple.Create((IList<TouchBarKey>)layout.Main, new TouchBarState { Pressed = 3 }));
+        for (int i = 0; i < layout.Main.Count; i++)
+            if (TouchBarActions.Kind(layout.Main[i].Action) == TouchBarKind.Slider)
+                { rows.Add(Tuple.Create((IList<TouchBarKey>)layout.Main, new TouchBarState { Expanded = i, SliderLevel = 0.6f, Open = 0.5f })); rows.Add(Tuple.Create((IList<TouchBarKey>)layout.Main, new TouchBarState { Expanded = i, SliderLevel = 0.6f })); }
+        rows.Add(Tuple.Create((IList<TouchBarKey>)layout.Fn, new TouchBarState { FnLayer = true }));
+        var everyKey = new List<TouchBarKey>();
+        for (int a = 1; a < TouchBarActions.Names.Length && everyKey.Count < 16; a++)
+            if (TouchBarActions.Glyphs[a] != null) everyKey.Add(new TouchBarKey(a));
+        rows.Add(Tuple.Create((IList<TouchBarKey>)everyKey, new TouchBarState()));
+        using (var sheet = new Bitmap(2170, rows.Count * 72))
+        {
+            using (Graphics g = Graphics.FromImage(sheet))
+            {
+                g.Clear(Color.FromArgb(45, 45, 45));
+                for (int i = 0; i < rows.Count; i++)
+                    using (var frame = new Bitmap(2170, 60))
+                    {
+                        using (Graphics f = Graphics.FromImage(frame))
+                        {
+                            f.Clear(Color.Black);
+                            TouchBarRenderer.Draw(f, new Rectangle(0, 0, 2170, 60), rows[i].Item1, rows[i].Item2, true);
+                        }
+                        g.DrawImage(frame, 0, i * 72 + 6);
+                    }
+            }
+            sheet.Save(args[1], System.Drawing.Imaging.ImageFormat.Png);
+        }
+        return 0;
+    }
 }

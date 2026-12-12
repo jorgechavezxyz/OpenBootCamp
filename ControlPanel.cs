@@ -127,6 +127,11 @@ internal sealed partial class ControlPanel : Form
             Environment.ExitCode = FanBoostWorker.Run(args);
             return;
         }
+        if (args.Length > 1 && args[0] == "--render-touch-bar")
+        {
+            Environment.ExitCode = TouchBarSnapshot.Run(args);
+            return;
+        }
         if (args.Length > 0 && args[0] == "--restart-macos")
         {
             Environment.ExitCode = MacBoot.RunElevated();

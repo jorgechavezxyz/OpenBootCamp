@@ -30,6 +30,8 @@ internal sealed class TouchBarHost : IDisposable
     private int sliderAction;
     private float sliderLevel;
     private int expanded = -1;          // slider key currently opened (Control Strip style)
+    private readonly Stopwatch openClock = Stopwatch.StartNew();
+    private const double OpenMs = 160;   // slider panel opening animation
     private const int CollapseDelay = 4000;
     private readonly Timer collapseTimer;
     private static readonly Rectangle Bar = new Rectangle(0, 0, TouchBarDisplay.Width, TouchBarDisplay.Height);
@@ -233,6 +235,7 @@ internal sealed class TouchBarHost : IDisposable
             case TouchBarKind.Slider:
                 // A tap opens the compact slider over the neighbouring keys.
                 expanded = index;
+                openClock.Restart();
                 // Reading the level (WMI / Core Audio) is slow: do it off the touch thread and lock.
                 int readAction = key.Action;
                 ThreadPool.QueueUserWorkItem(delegate
@@ -375,6 +378,8 @@ internal sealed class TouchBarHost : IDisposable
                     state.Expanded = expanded;
                     state.SliderAction = sliderAction;
                     state.SliderLevel = sliderLevel;
+                    double t = Math.Min(1, openClock.Elapsed.TotalMilliseconds / OpenMs);
+                    state.Open = expanded >= 0 ? (float)(1 - Math.Pow(1 - t, 3)) : 1;   // ease-out
                     state.FnLayer = previewKeys == null && (fnHeld || fnLatched);
                 }
                 try
@@ -394,6 +399,7 @@ internal sealed class TouchBarHost : IDisposable
                     TouchBarDisplay.Encode(bitmap, frame);
                     var clock = Stopwatch.StartNew();
                     channel.Send(frame, partial, full);
+                    if (state.Expanded >= 0 && state.Open < 1) wake.Set();   // next animation frame
                     if (clock.ElapsedMilliseconds > 30) TouchBarLog.Write("Slow frame send: " + clock.ElapsedMilliseconds + " ms, " + channel.LastColumns + " columns");
                     SetStatus(input != null ? "Touch Bar active." : "Touch Bar shows the layout. Touch input is unavailable.");
                 }
