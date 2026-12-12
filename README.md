@@ -5,13 +5,13 @@
 <h1 align="center">openbootcamp</h1>
 
 <p align="center">
-  <b>One free, open-source companion for every Intel Mac running Windows.</b><br>
+  <b>A free, open-source companion for Intel Macs running Windows.</b><br>
   Fans, CPU power, Touch Bar, battery, drivers and Wi-Fi: the things Apple's Boot Camp control panel never did.
 </p>
 
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=flat-square">
-  <img alt="Macs" src="https://img.shields.io/badge/Macs-every%20Intel%20Mac-555?style=flat-square">
+  <img alt="Macs" src="https://img.shields.io/badge/Macs-Intel-555?style=flat-square">
   <img alt="No test mode" src="https://img.shields.io/badge/test%20mode-not%20needed-2ea44f?style=flat-square">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
 </p>
@@ -38,26 +38,26 @@ Apple stopped improving Boot Camp years ago. On Windows, an Intel Mac runs hot o
 
 | | |
 |---|---|
-| 🌡️ **Fans** | Auto, **Max** and custom **fan curves** on any Mac that Macs Fan Control supports — one, two or more fans. Single-fan Macs get a single curve. Settings come back after sleep. |
+| 🌡️ **Fans** | Auto, **Max** and custom **fan curves** on supported hardware. Single-fan Macs get a single curve. Max can run without a recognized CPU sensor. Curve requests full speed at 95 °C. |
 | ⚡ **CPU power** | **Quiet / Balanced / Turbo / Custom** presets that set real package power limits (PL1 sustained, PL2 burst). Built from a per-model database of Apple's measured limits and Intel's ratings, with a live watt readout. |
 | ⌨️ **Touch Bar** | Custom layouts, per-app layouts, an Fn layer that looks like macOS, animated brightness and volume sliders, app and website keys — shown even on the lock screen. Uses Windows' own USB drivers, so Apple's driver can be restored at any time. |
-| 🔋 **Battery** | Health, cycle count and a **charge limit** (50–100 %) stored in the Mac's SMC, so it also holds while the Mac is off or booted into macOS. |
+| 🔋 **Battery** | Health, cycle count and a **charge limit** (50–100 %) stored in the SMC on compatible MacBooks with the signed Macs Fan Control SMC driver. |
 | 📶 **Wi-Fi recovery** | When the Wi-Fi driver hangs ("adapter is not functioning properly"), the adapter is restarted automatically and you get a notification instead of a reboot. |
-| 🧩 **Drivers** | The installer looks up your exact model in Apple's catalog, downloads the matching Boot Camp package, verifies it, and installs only the drivers your hardware is missing. Older trackpads get the Windows precision touchpad driver. |
+| 🧩 **Drivers** | The installer looks up your exact model in Apple's catalog, downloads the matching Boot Camp package, verifies it, and installs only the drivers your hardware is missing. Setup can install Precision Touchpad support on eligible older MacBooks. |
 | 🍎 **Restart in macOS** | Boots into macOS once, the same way Boot Camp does it. Greyed out when there's no macOS to boot. |
 | 🧰 **Tools** | Hardware report, audio and trackpad helpers, startup disk. Apple's Boot Camp tray app can be blocked so it doesn't fight over the same settings. |
 
-Anything your Mac can't do is shown greyed out, with the reason when you hover or click it.
+The app hides hardware-specific cards that do not apply and explains detected limits on unavailable controls.
 
 ## Supported Macs
 
 openbootcamp identifies the model from the firmware and adapts to it.
 
-- **T2 Macs (2018–2020)** — MacBook Pro, MacBook Air, Mac mini, iMac, iMac Pro, Mac Pro: everything, including the Touch Bar on MacBook Pros.
-- **Earlier Intel Macs (before 2018)** — fans, power limits, battery, drivers, Wi-Fi recovery and macOS restart. The 2016–2017 (T1) Touch Bar isn't drawable from Windows yet.
+- **T2 Macs (2018–2020)** — Available controls depend on the hardware and installed drivers. Touch Bar controls apply to supported Touch Bar MacBook Pros.
+- **Earlier Intel Macs (before 2018)** — Support is preliminary. v0.2.0 expands the power-limit database and adapts the interface to the hardware. Custom rendering on the 2016–2017 T1 Touch Bar remains research.
 - **Macs with a physical esc key** (16-inch 2019, 13-inch 2020) leave esc off the Touch Bar, like macOS.
 
-Developed and tested on a MacBook Pro 13" 2018 (MacBookPro15,2). Reports from other models are very welcome.
+Developed and tested on a MacBook Pro 13" 2018 (MacBookPro15,2). Reports from other models are very welcome. Touch ID and Windows Hello are separate research work and are outside this release.
 
 ## How it works
 
@@ -81,9 +81,8 @@ More detail is in [ROADMAP.md](docs/ROADMAP.md) and [TESTING.md](docs/TESTING.md
 
 ## Install
 
-Run `openbootcamp-setup.exe` from [Releases](../../releases) when one is published, or build it yourself (below). Setup:
+Download `openbootcamp-setup-0.2.0.exe` from the [v0.2.0 pre-release](../../releases/tag/v0.2.0), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
 
-- installs openbootcamp and its background service;
 - installs any **Apple drivers** your Mac is missing, straight from Apple, verified against Apple's catalog checksums;
 - installs the **fan control driver** (one checkbox, on by default): the Macs Fan Control release is downloaded, verified by SHA-256, and removed again, keeping only its signed SMC driver;
 - installs PawnIO for CPU power limits;

@@ -1,38 +1,36 @@
 # Hardware test checklist
 
-Run these checks on the MacBook Pro A1989 after any significant change. Record the date, Windows build, T2 Control build and result for each item. Copy confirmed results into the compatibility matrix in [README.md](README.md#hardware-compatibility). An item counts as validated only after it passes here.
+Run these checks on the reference MacBookPro15,2 and on each additional model being validated. Record the date, Mac model, Windows build, openbootcamp version and result. See the [README](../README.md#supported-macs) for current compatibility.
 
 Result values: **Pass**, **Fail** (add a note), **Skip** (add the reason).
 
 ## Before you start
 
 - [ ] Create a Windows restore point.
-- [ ] Note the active power plan's processor limits: `powercfg /q SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX`. You will restore them at the end.
+- [ ] Record the current CPU power profile, PL1/PL2, Turbo Boost setting and battery charge limit for restoration after testing.
 - [ ] Back up `%LOCALAPPDATA%\T2 Control` (layouts, curves, CPU profiles).
 - [ ] Keep RPMac or the Boot Camp fan behaviour handy as a reference.
-- [ ] Record: Windows build `winver`, display scaling %, T2 Control build date.
+- [ ] Record: Windows build `winver`, display scaling %, openbootcamp version.
 
 ## 1. Main window and DPI
 
 | # | Check | Expected | Result |
 | --- | --- | --- | --- |
-| 1.1 | Start `T2 Control.exe` at 200 % scaling | Window and text are sharp, not blurry. Nothing is clipped. The window scrolls if it is taller than the screen | |
+| 1.1 | Start `openbootcamp.exe` at 200 % scaling | Window and text are sharp, not blurry. Nothing is clipped. The window scrolls if it is taller than the screen | |
 | 1.2 | Repeat at 100 % and 150 % (sign out and back in after changing scaling) | Same as 1.1 | |
 | 1.3 | Open Customize, Curves, Tools, Tools → Trackpad, Tools → Audio, Tools → Startup Disk, About | Every window is sharp, dark and unclipped | |
 | 1.4 | Minimize, then click the tray icon | Hides to the tray, then restores | |
 | 1.5 | Tab through the main window | Each tile, button, slider and check box shows focus. Space/Enter activate. Arrows move sliders | |
 
-## 2. Power modes and CPU limit
+## 2. CPU package power limits
 
 | # | Check | Expected | Result |
 | --- | --- | --- | --- |
-| 2.1 | Select Silent | Status confirms 60 % / 50 %. `powercfg` shows the same values | |
-| 2.2 | Select Balanced, Performance, Turbo in turn | Each shows its values (99/99, 100/99, 100/100) and its tile is selected | |
-| 2.3 | Drag the CPU slider to 80 on AC power | Plugged-in limit becomes 80. Battery limit is unchanged. Mode shows Custom | |
-| 2.4 | Unplug, then drag the slider to 70 | Battery limit becomes 70. Header updates when the power source changes | |
-| 2.5 | Change the limit in Windows `powercfg` while the app is open, then pick a preset | The preset applies (the app re-reads and retries once) | |
-| 2.6 | Fans and Power: save a profile, reload it, delete it | Values round-trip. The profile list updates | |
-| 2.7 | Under 99 %, run a CPU load (for example Cinebench) | Clock stays at or below base frequency (Turbo Boost off) | |
+| 2.1 | With PawnIO IntelMSR available, select Quiet, Balanced and Turbo | Each preset applies its model-specific sustained (PL1) and burst (PL2) limits. Record reported values | |
+| 2.2 | Adjust the CPU power slider or set custom limits in Fans and Power | Limits apply within the model-specific range, with PL2 at least PL1 | |
+| 2.3 | Observe package watts at idle and under normal CPU load | Live watts update. Record measured watts separately from applied limits | |
+| 2.4 | Sleep and resume with a saved power profile | The service reapplies supported package power limits | |
+| 2.5 | Save, reload and delete a profile in Fans and Power | Values round-trip and the profile list updates | |
 
 ## 3. Fans
 
@@ -42,17 +40,17 @@ Run as administrator if the app asks (**Run as admin**).
 | --- | --- | --- | --- |
 | 3.1 | Set up cooling / Refresh | Both fan RPMs and CPU temperature appear in the headers | |
 | 3.2 | Leave Auto-refresh on for 1 minute | Readings update about every 3 s | |
-| 3.3 | Select Boost | Fans ramp to maximum, then return to automatic after about 8 s. Fan Mode returns to Auto | |
-| 3.4 | Select Boost, then Auto before it ends | Fans return to automatic at once | |
-| 3.5 | Select Curve with default curves under load | Fan speed follows temperature. Tools → Fan details shows manual mode | |
+| 3.3 | Select Max | Fans ramp to maximum and live RPM remains available | |
+| 3.4 | Select Max, then Auto | Fans return to automatic at once | |
+| 3.5 | Select Curve with default curves under load | Live fan speed follows the curve as temperature changes | |
 | 3.6 | While Curve runs, edit a curve and Apply Custom Fan Curve | Control restarts with the new curve | |
-| 3.7 | While Curve runs, switch to Boost | Curve stops, Boost starts | |
-| 3.8 | While Curve runs, select Quit | App restores automatic mode, then exits. Fan details (after reopening) shows automatic | |
+| 3.7 | While Curve runs, switch to Max | Curve stops and Max takes over | |
+| 3.8 | While Curve runs, select Quit | App restores automatic mode, then exits. The support report shows automatic mode after reopening | |
 | 3.9 | While Curve runs, end the process in Task Manager | The worker restores automatic mode within about 1 s | |
 | 3.10 | While Curve runs, put the Mac to sleep, then wake it | Automatic mode is restored before sleep. Fans behave normally after wake | |
 | 3.11 | Repeat 3.10 with hibernate, restart and shutdown | Fans are automatic after each | |
-| 3.12 | Curve under sustained load near 95 °C (only if safe to reach) | Control hands back to Apple at 95 °C | |
-| 3.13 | Select Turbo with cooling set up | Fans switch to Boost. Silent switches them back to Auto | |
+| 3.12 | Curve under sustained load near 95 °C (only if safe to reach) | Curve requests full fan speed at 95 °C | |
+| 3.13 | On a supported fan-equipped Mac without a recognized CPU temperature sensor, select Max | Max works and fan RPM remains visible | |
 
 ## 4. Touch Bar
 
@@ -75,20 +73,20 @@ Run as administrator if the app asks (**Run as admin**).
 | 5.1 | Open the app on battery and on AC | Header shows charge and "On battery" / "Plugged in" / "Charging" | |
 | 5.2 | Plug in or unplug while open | Header updates without restarting | |
 | 5.3 | Health line | Matches `powercfg /batteryreport` | |
-| 5.4 | Charge limit (admin) | Reads the SMC ceiling (100 % expected) | |
+| 5.4 | On a compatible MacBook with the signed SMC driver, set a charge limit and reopen the app | SMC readback matches the selected limit. Restore the previous limit after testing | |
 
 ## 6. Other options and Tools
 
 | # | Check | Expected | Result |
 | --- | --- | --- | --- |
-| 6.1 | Turn on "Start T2 Control on login", sign out and in | App starts hidden in the tray | |
+| 6.1 | Turn on "Start openbootcamp on login", sign out and in | App starts hidden in the tray | |
 | 6.2 | Turn it off, sign out and in | App does not start | |
-| 6.3 | Tools → Scan this PC, Copy report | Report fills in and copies | |
-| 6.4 | Tools → Fan details (after cooling setup) | Shows mode and min/max/target RPM for both fans | |
+| 6.3 | Tools → System check, Copy report for support | Report fills in and copies | |
+| 6.4 | Tools → Copy report for support (with fan control idle) | Shows mode and min/max/target RPM for both fans | |
 | 6.5 | Tools → Audio → Test left / Test right | Tone plays from the matching speaker | |
 
 ## After testing
 
-- [ ] Restore the original processor limits noted at the start.
-- [ ] Confirm both fans are in automatic mode (Tools → Fan details).
-- [ ] Copy confirmed results into the README compatibility matrix with the date and Windows build.
+- [ ] Restore the original CPU power profile, Turbo Boost setting and battery charge limit.
+- [ ] Confirm both fans are in automatic mode in the support report.
+- [ ] Record confirmed results with the Mac model, Windows build and app version.

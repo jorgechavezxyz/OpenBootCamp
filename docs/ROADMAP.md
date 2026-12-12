@@ -1,94 +1,29 @@
-# Roadmap: an open-source Boot Camp alternative for Intel T2 Macs
+# OpenBootCamp roadmap
 
-T2 Control is the first piece of a free, modular replacement for Apple Boot Camp on Intel T2 Macs running Windows 10 22H2 and Windows 11. It runs alongside the Boot Camp drivers and replaces Apple components one at a time, only after each replacement has been validated. The first target is the MacBook Pro A1989 (MacBookPro15,2).
+The current public build is the [v0.2.0 pre-release](https://github.com/jorgechavezxyz/OpenBootCamp/releases/tag/v0.2.0). The reference Mac is the 2018 13-inch MacBook Pro (MacBookPro15,2 / A1989). Support on other Intel Macs is preliminary and depends on the hardware and installed drivers.
 
-The per-feature test results are in [README.md](README.md#hardware-compatibility). This file covers what is left and in what order.
+See the [README](../README.md#features) for the app overview and the [hardware checklist](TESTING.md) for model-specific testing.
 
-## Principles
+## Released capabilities and next checks
 
-- Reuse and port upstream open-source code before writing new code. Prefer the original maintainer to forks, unless a fork adds something upstream lacks.
-- Use user mode and inbox Windows APIs wherever practical. Use kernel drivers only where nothing else works.
-- Keep each driver and hardware service a separate, independently removable module.
-- Never weaken hardware safety (fan floors, thermal cutoffs, speaker protection, charge limits) or platform security (Secure Boot, Memory Integrity, Secure Enclave).
-- A feature counts as working only after hardware validation on a named model and Windows build. Record it in the compatibility matrix.
-- Every driver change needs install, uninstall and rollback to stock Boot Camp before it ships.
+| Area | In v0.2.0 | Next work |
+| --- | --- | --- |
+| App and Tools | Tray app, redesigned Tools window, system check and copyable support report. Hardware-specific cards adapt to the model. | Validate UI scaling and per-model capability detection. |
+| Fans | Auto, Max and Curve on supported hardware. Live readings in Max and Curve. Max can work without a recognized CPU sensor. Curve requests full speed at 95 °C. | Validate fan recovery across sleep, hibernate, sign-out and shutdown on additional models. |
+| CPU power | Quiet, Balanced, Turbo and Custom profiles with sustained (PL1) and burst (PL2) package limits through signed PawnIO IntelMSR. Live package watts and model-specific caps. | Verify readback, caps and resume behavior across the expanded Intel Mac database. |
+| Touch Bar | Custom layouts, touch input and brightness on supported T2 Touch Bars via Windows inbox USB serial. | Validate sign-in, lock screen, sleep/wake and stock-driver restoration on additional models. |
+| Battery | Battery health and cycle count. Compatible MacBooks support a 50–100% SMC charge limit through the signed Macs Fan Control SMC driver. | Verify charge-limit readback and persistence across more MacBooks. |
+| Wi-Fi | Event-driven adapter recovery for supported driver failure events. | Validate detection and recovery across adapters. |
+| Driver setup and trackpad | Setup can install missing Apple drivers, optional SMC/PawnIO components and Precision Touchpad support on eligible older MacBooks. Tools can back up the current trackpad driver and save a signed candidate. | Validate gestures and sleep/wake, and build a general driver update and rollback flow. |
+| Startup Disk | One-time restart into macOS and one-time UEFI startup selection. | Validate on more dual-boot systems. Persistent startup-disk selection remains planned. |
+| Audio | Endpoint inspection and left/right channel tests. | Research speaker protection before attempting a replacement driver. |
 
-## Status against the project goals
+## Research and future work
 
-| Goal | Current state | Main blocker | Primary references |
-| --- | --- | --- | --- |
-| Control panel and tray | Redesigned UI built. Older UI validated on A1989 | Validate redesign on hardware. Add DPI awareness | — |
-| Fans, curves, temperature | Reads, Boost and curves through signed PawnIO module | Sleep/wake recovery and 95 °C cutoff unverified | PawnIO, PawnIO.Modules, RPMAC, smcFanControl, LibreHardwareMonitor |
-| Touch Bar | Layout, input and brightness work with a **test-signed** reference DFRDisplayKm build in Test Mode | No production-signed display driver. UMDF/WinUSB paths fail before `GINF` | DFRDisplayKm, DFRDisplayKm-UMDF, tiny-dfr, appletbdrm, apple-ib-drv |
-| CPU power | Windows maximum processor state presets and profiles | Package watt limits (PL1/PL2) not implemented | BootCampPerformanceControl |
-| Battery | Health read. SMC charge limit read-only | Write needs upstream PawnIO.Modules change and signing | bclm, PawnIO.Modules |
-| Keyboard (fn keys, backlight) | Not started. Boot Camp still in use | Choose user-mode HID filter vs. driver | hid-apple.c, WinAppleKey |
-| Precision Touchpad | Candidate Microsoft-signed package verified and backed up, not installed | Install/rollback flow and validation | mac-precision-touchpad, wellspring-ptp |
-| Force Touch, haptics, palm rejection | Not started | Depends on PTP driver and haptic protocol research | mac-precision-touchpad, t2linux |
-| Audio | Endpoint inspection and channel tests | Replacement driver is a large research effort | t2-better-audio, t2linux audio guide |
-| Startup Disk / Restart in macOS | BootNext path written, parser tested | Needs a dual-boot test machine. Permanent selection not done | bless, efibootmgr, bootnext, OpenCorePkg, libfsapfs |
-| Touch ID / Windows Hello | Not started | Security research. Experimental only | t2-touchid-linux, t2touch, apple-t2-touchid-windows, WBF docs |
-| Driver management | PawnIO setup only | No general install/update/rollback module | brigadier, pnputil |
-| Sleep / wake / shutdown | Not validated | Needs a test plan per module | t2linux wiki |
-
-## Phases
-
-### Phase 0: Make the base reliable (now)
-
-1. Put the source under version control and tag the pre-redesign state, so every later change can be checked for regressions. **Done:** Git repository in `T2 Control Source`; commit `a207d6f` is the original Codex source and the next commit is the redesign.
-2. Validate the redesigned UI on the A1989 with [TESTING.md](TESTING.md) sections 1–6. **Pending hardware run.**
-3. Validate fan recovery across sleep, hibernate, shutdown and restart while Boost and Curve are active, and the live 95 °C hand-back (TESTING.md 3.8–3.12). **Pending hardware run.**
-4. DPI awareness. **Done:** system-DPI aware, all custom drawing scaled, verified at 200 %. Per-monitor awareness (moving between displays with different scaling) is not implemented. The A1989 internal display does not need it.
-5. Repeatable test checklist. **Done:** [TESTING.md](TESTING.md).
-
-### Phase 1: Driver management module (prerequisite for every driver below)
-
-- Detect model, board ID, firmware and currently bound drivers. The inventory scan already does part of this.
-- Back up the bound driver package, install the candidate with `pnputil`, verify the binding, and roll back automatically on failure. Trackpad already has backup and candidate download.
-- Require explicit confirmation and a restore point before changing any binding.
-- Reference: brigadier for fetching Apple's Boot Camp packages when a rollback source is missing.
-
-### Phase 2: Precision Touchpad (lowest risk, highest value)
-
-- The imbushuo `mac-precision-touchpad` release 2105-3979 is Microsoft-signed and matches the A1989 trackpad (USB 05AC:0277, MI_02). No Test Mode needed.
-- Ship install and rollback through the Phase 1 module. Validate auto-load after cold boot, sleep/wake, gestures and Boot Camp coexistence.
-- Then evaluate wellspring-ptp for features it adds (it currently omits 0277).
-- Force Touch, haptics and sensitivity tuning come after, once the PTP driver is stable.
-
-### Phase 3: Keyboard
-
-- Function-key mode, fn-layer mapping and keyboard backlight. Start user-mode through HID feature reports where the interfaces allow it.
-- hid-apple.c (GPL-2.0) documents behaviour. Reimplement from the documented behaviour rather than copying its code into the non-GPL app, unless the module is GPL-licensed and kept separate.
-- Check WinAppleKey's license and design before reusing it.
-
-### Phase 4: Battery charge limit and CPU package limits
-
-- Send the BCLM write patch (already in `third-party/PawnIO.ChargeLimit`) upstream to PawnIO.Modules. Enable writes in the app only after the upstream module is signed and the A1989 read-back is verified.
-- CPU package limits (PL1/PL2): find out whether a signed PawnIO module exposes the RAPL MSR/MMIO writes. Cap values to firmware limits, and restore defaults on exit or crash, the way the fan worker does.
-
-### Phase 5: Production Touch Bar driver
-
-- The only path that works today is a test-signed reference build that needs Test Mode, which the project goals rule out for release.
-- Options:
-  - Get an attestation-signed build of a DFRDisplayKm derivative through Microsoft Partner Center. Requires an EV code-signing certificate.
-  - Find the root cause of the UMDF/WinUSB `GINF` failure. See the README's analysis.
-- Keep the user-mode layout host (T2 Control) independent of which display driver ships.
-
-### Phase 6: Startup Disk and Restart in macOS
-
-- Validate the existing BootNext flow on a dual-boot A1989.
-- Permanent startup-disk selection: study how `bless` writes `efi-boot-device` and do the same through `SetFirmwareEnvironmentVariableEx`. Never disable Secure Boot or install a third-party bootloader.
-- APFS volume naming: evaluate libfsapfs (LGPL-3.0) for read-only label lookup.
-
-### Phase 7: Audio (research)
-
-- Document how the Windows Apple audio driver configures the speaker amplifiers and protection. Compare with t2-better-audio and the t2linux audio guide.
-- No replacement driver until speaker protection can be shown to be preserved.
-
-### Phase 8: Touch ID and Windows Hello (experimental research)
-
-- Read-only research first: device enumeration, protocol notes from t2-touchid-linux enrollment research and t2touch docs.
-- Any Windows Biometric Framework adapter must keep templates inside the Secure Enclave, require the existing credential to enroll, and stay behind an "experimental" flag until independently reviewed.
+- **Touch ID and Windows Hello.** Experimental read-only Secure Enclave transport work has run on one MacBookPro15,2. Touch ID is outside the v0.2.0 release. The goal is Windows-native fingerprint enrollment and management, persistence across reboots, and Windows Hello authentication without requiring macOS. Preserve Secure Enclave protections and support coexistence with macOS.
+- **Keyboard and trackpad.** Investigate function-key modes, keyboard backlight, Force Touch, haptics and palm rejection. Verify hardware behavior and upstream licenses before adopting a replacement.
+- **Driver management.** Extend setup and the existing inventory and backup tools with candidate validation, verified binding and a tested path back to stock Boot Camp.
+- **Compatibility.** Record the Mac model, Windows build, app version and results before marking a feature as validated. Prioritize hardware safety, signed upstream components and independently removable modules.
 
 ## Signing and distribution
 
