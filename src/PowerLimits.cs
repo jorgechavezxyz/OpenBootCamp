@@ -72,6 +72,7 @@ internal sealed class PowerLimitsService : IDisposable
     private ulong original;
     private bool haveOriginal;
     private double wanted1, wanted2;   // 0 = leave as found
+    private volatile bool checkSaved;  // saved limits not yet checked against this CPU's range (its rating wasn't readable yet)
     private double watts = -1;
 
     internal static PowerLimitsService Start()
@@ -158,6 +159,13 @@ internal sealed class PowerLimitsService : IDisposable
         lock (gate)
         {
             if (driver == null || wanted1 <= 0) return;
+            if (checkSaved)
+            {
+                // The CPU's own rating sets the allowed range; until it is known, write nothing.
+                if (MacModels.FirmwareTdp <= 0) return;
+                checkSaved = false;
+                FitSaved();
+            }
             try { Write(wanted1, wanted2); }
             catch (Exception ex) { error = ex.Message; TouchBarLog.Write("Power: apply failed: " + ex.Message); }
         }
@@ -219,7 +227,8 @@ internal sealed class PowerLimitsService : IDisposable
                     }
                     last = e; lastTime = now;
                     // Re-assert the wanted limits every 10 s in case firmware or another tool changed them.
-                    if (++tick % 2 == 0 && wanted1 > 0)
+                    if (checkSaved && tick % 2 == 0) ApplyWanted();   // the driver may have read the CPU's rating by now
+                    if (++tick % 2 == 0 && wanted1 > 0 && !checkSaved)
                     {
                         PowerState s = Snapshot();
                         if (Math.Abs(s.Pl1 - wanted1) > 0.2 || Math.Abs(s.Pl2 - wanted2) > 0.2)
@@ -344,7 +353,7 @@ internal sealed class PowerLimitsService : IDisposable
                     if (driver == null) Open();
                     if (driver == null) throw new InvalidOperationException(error);
                     Write(a, b);
-                    wanted1 = a; wanted2 = b;
+                    wanted1 = a; wanted2 = b; checkSaved = false;   // chosen now, within the range the UI shows
                     SaveSettings();
                 }
                 else if (p[0] == "firmware")
@@ -352,7 +361,7 @@ internal sealed class PowerLimitsService : IDisposable
                 else if (p[0] == "reset")
                 {
                     Restore();
-                    wanted1 = wanted2 = 0;
+                    wanted1 = wanted2 = 0; checkSaved = false;
                     SaveSettings();
                 }
                 PowerState s = Snapshot();
@@ -379,14 +388,18 @@ internal sealed class PowerLimitsService : IDisposable
             string[] p = File.ReadAllText(SettingsPath).Split(new[] { ' ', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             if (p.Length >= 2) { wanted1 = Parse(p[0]); wanted2 = Parse(p[1]); }
             if (Double.IsNaN(wanted1) || Double.IsNaN(wanted2) || wanted1 <= 0) wanted1 = wanted2 = 0;
-            else if (!ValidLimits(wanted1, wanted2))
-            {
-                // Saved by an older version with other ranges: keep it, pulled into this Mac's range.
-                wanted1 = Math.Max(PowerPresets.MinWatts, Math.Min(PowerPresets.MaxSustained, wanted1));
-                wanted2 = Math.Max(wanted1, Math.Min(PowerPresets.MaxWatts, wanted2));
-            }
+            else if (MacModels.FirmwareTdp <= 0) checkSaved = true;   // range unknown until the driver reads the CPU's rating
+            else FitSaved();
         }
         catch (Exception) { }
+    }
+
+    // Saved by an older version, or on other hardware: keep it, pulled into this Mac's range.
+    private void FitSaved()
+    {
+        if (ValidLimits(wanted1, wanted2)) return;
+        wanted1 = Math.Max(PowerPresets.MinWatts, Math.Min(PowerPresets.MaxSustained, wanted1));
+        wanted2 = Math.Max(wanted1, Math.Min(PowerPresets.MaxWatts, wanted2));
     }
 
     private void SaveSettings()

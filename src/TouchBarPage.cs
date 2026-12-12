@@ -286,14 +286,21 @@ internal sealed partial class ControlPanel
         WatchForeground();
     }
 
-    private string EnsureTouchBarHost()
+    // Starting can wait up to 10 s for the service to hand the bar over: off the UI thread.
+    private async Task<string> EnsureTouchBarHost()
     {
         if (preview) return "Preview mode. Hardware access is disabled.";
         if (touchBarHost != null) return null;
         if (touchBarStarting) return "The Touch Bar is still starting. Try again in a few seconds.";
-        touchBarHost = TouchBarHost.Start(touchBarLayout);
-        if (touchBarHost == null)
-            return "Another openbootcamp window is driving the Touch Bar.";
+        TouchBarLayout layout = touchBarLayout;
+        touchBarStarting = true;
+        TouchBarHost started;
+        try { started = await Task.Run(() => TouchBarHost.Start(layout)); }
+        finally { touchBarStarting = false; }
+        if (started == null)
+            return "Another openbootcamp window, or another signed-in user's openbootcamp, is driving the Touch Bar.";
+        if (IsDisposed || touchBarHost != null) { if (touchBarHost != started) started.Dispose(); return null; }
+        touchBarHost = started;
         WatchForeground();
         return null;
     }
@@ -695,7 +702,12 @@ internal sealed partial class ControlPanel
                 }
                 catch (Exception ex) { problem = "Layout saved. " + ex.Message; }
                 if (status.IsDisposed) return;
-                if (problem == null) problem = EnsureTouchBarHost();
+                if (problem == null)
+                {
+                    status.Text = "Connecting to the Touch Bar\u2026";
+                    problem = await EnsureTouchBarHost();
+                }
+                if (status.IsDisposed) return;
                 if (problem != null) { status.Text = problem; return; }
                 touchBarHost.SetLayout(touchBarLayout);
                 touchBarHost.Preview(current());

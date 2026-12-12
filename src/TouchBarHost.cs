@@ -10,7 +10,9 @@ using System.Threading;
 internal sealed class TouchBarHost : IDisposable
 {
     private const int RepeatDelay = 380, RepeatInterval = 70, RetryDelay = 4000, WidgetInterval = 10000;
-    private const string MutexName = @"Local\openbootcamp.TouchBarOwner";
+    // Global: one driver of the Touch Bar on the whole machine, across user sessions (fast user
+    // switching) and the service. Signed-in users may wait on it and release it.
+    private const string MutexName = @"Global\openbootcamp.TouchBarOwner";
 
     private readonly object sync = new object();
     private readonly AutoResetEvent wake = new AutoResetEvent(false);
@@ -80,22 +82,36 @@ internal sealed class TouchBarHost : IDisposable
     {
         // A process that exits without disposing closes its handle, and the semaphore goes with it.
         Semaphore mutex;
-        try { mutex = new Semaphore(1, 1, MutexName); }
-        catch (WaitHandleCannotBeOpenedException) { return null; }   // something else owns that name
-        bool owned = mutex.WaitOne(0);
-        if (!owned)
+        try
         {
-            mutex.Dispose();
-            return null;
+            // Open with only wait and release rights (all a signed-in user is granted); create it if missing.
+            try { mutex = Semaphore.OpenExisting(MutexName, System.Security.AccessControl.SemaphoreRights.Modify | System.Security.AccessControl.SemaphoreRights.Synchronize); }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                var security = new System.Security.AccessControl.SemaphoreSecurity();
+                security.SetSecurityDescriptorSddlForm("D:(A;;GA;;;SY)(A;;0x100002;;;AU)");
+                bool created;
+                mutex = new Semaphore(1, 1, MutexName, out created, security);
+            }
         }
+        catch (Exception ex) { TouchBarLog.Write("Touch Bar lock unavailable: " + ex.Message); return null; }
         Mutex user = null;
-        if (Process.GetCurrentProcess().SessionId != 0)
+        bool signedIn = Process.GetCurrentProcess().SessionId != 0;
+        if (signedIn)
         {
             // Handover: claim the bar, ask the service to let go, and wait until it confirms the
             // port is free, so the two never drive the Touch Bar at the same time.
             try { user = new Mutex(false, TouchBarService.UserMutex); }   // existence is the signal; never owned by a thread
             catch (Exception ex) { TouchBarLog.Write("Could not signal the Touch Bar service: " + ex.Message); }
             TouchBarService.WaitForRelease(7000);
+        }
+        // The service lets go of the bar (and this lock) during the handover above. Another signed-in
+        // user's openbootcamp keeps it: this one then shows nothing until that one quits.
+        if (!mutex.WaitOne(signedIn ? 3000 : 0))
+        {
+            mutex.Dispose();
+            if (user != null) user.Dispose();
+            return null;
         }
         var result = new TouchBarHost(layout.Clone(), mutex);
         result.userOwnership = user;

@@ -43,6 +43,7 @@ internal static class OpenBootCampTests
         Run("Touch Bar frame size", Frame);
         Run("Mac model data", Models);
         Run("Helper output names", Helper);
+        Run("Device path helpers", PathHelpers);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed;
     }
@@ -229,6 +230,18 @@ internal static class OpenBootCampTests
             try { HelperOutput.PathFor(bad); } catch (ArgumentException) { threw = true; }
             Check(threw, "rejects " + bad);
         }
+    }
+
+    private static void PathHelpers()
+    {
+        byte[] path = MacBoot.DevicePath(Hd(1), 3, 2048, 1000, Part, @"\EFI\fedora\shimx64.efi");
+        Equal(Part, MacBoot.PathPartition(path), "partition of a full path");
+        Equal(Guid.Empty, MacBoot.PathPartition(new byte[] { 0x7F, 0xFF, 4, 0 }), "no partition");
+        Equal(Guid.Empty, MacBoot.PathPartition(new byte[] { 1, 1, 200, 0 }), "bad length is safe");
+        byte[] option = LoadOptionBytes("Fedora", path);
+        byte[] back = MacBoot.LoadOptionPath(option);
+        Check(back != null && back.Length == path.Length && MacBoot.PathPartition(back) == Part, "load option path round trip");
+        Check(MacBoot.LoadOptionPath(new byte[] { 1, 0, 0, 0, 50, 0, 65, 0, 0, 0 }) == null, "truncated load option");
     }
 
     // ---- model data ----

@@ -137,6 +137,58 @@ internal static class MacBoot
         return all;
     }
 
+    // The partition GUID of a device path's HD node, or Guid.Empty.
+    internal static Guid PathPartition(byte[] path)
+    {
+        for (int i = 0; path != null && i + 4 <= path.Length; )
+        {
+            int length = path[i + 2] | path[i + 3] << 8;
+            if (path[i] == 0x7F || length < 4 || i + length > path.Length) break;
+            if (path[i] == 0x04 && path[i + 1] == 0x01 && length == 42 && path[i + 41] == 2)
+            {
+                var g = new byte[16];
+                Array.Copy(path, i + 24, g, 0, 16);
+                return new Guid(g);
+            }
+            i += length;
+        }
+        return Guid.Empty;
+    }
+
+    // The device path inside an EFI load option (Boot####): after the attributes, the path
+    // length and the NUL-terminated UTF-16 description.
+    internal static byte[] LoadOptionPath(byte[] option)
+    {
+        if (option == null || option.Length < 8) return null;
+        int length = option[4] | option[5] << 8, i = 6;
+        while (i + 1 < option.Length && (option[i] != 0 || option[i + 1] != 0)) i += 2;
+        i += 2;
+        if (i + length > option.Length) return null;
+        var path = new byte[length];
+        Array.Copy(option, i, path, 0, length);
+        return path;
+    }
+
+    // A stored path to a partition on the disk Windows runs from, with its controller part, to
+    // build new paths on. The startup disk macOS last chose may be an external drive: its
+    // controller part would point the firmware at the wrong disk, so it is only used when its
+    // partition is on this disk.
+    private static byte[] BasePath(int disk)
+    {
+        var internalParts = new HashSet<Guid>();
+        foreach (Target p in Partitions()) if (p.Disk == disk) internalParts.Add(p.Partition);
+        var candidates = new List<byte[]> { Read("efi-boot-device-data"), Read("efi-boot-next-data") };
+        try { foreach (StartupEntry e in StartupFirmware.ReadEntries()) candidates.Add(LoadOptionPath(e.Data)); }
+        catch (Exception) { }
+        foreach (byte[] c in candidates)
+        {
+            if (c == null || !internalParts.Contains(PathPartition(c))) continue;
+            if (c.Length > 0 && c[0] == 0x04) continue;   // starts at the HD node: no controller part to reuse
+            return c;
+        }
+        return null;
+    }
+
     // efi-boot-next-data: the controller path the firmware already stored (everything before its
     // HD node), then an HD node for the partition and the end node.
     internal static byte[] DevicePath(byte[] existing, int number, long startLba, long sizeLba, Guid partition)
@@ -225,8 +277,8 @@ internal static class MacBoot
             }
             if (t == null) throw new InvalidOperationException(partition == null ? "macOS is not installed on this Mac." : "That startup volume is no longer on this Mac.");
             EnablePrivilege();
-            byte[] stored = Read("efi-boot-device-data") ?? Read("efi-boot-next-data");
-            if (stored == null) throw new InvalidOperationException("The firmware has no stored startup disk to base the macOS path on.");
+            byte[] stored = BasePath(t.Disk);
+            if (stored == null) throw new InvalidOperationException("The firmware has no stored path to this Mac's internal disk to base the startup path on.");
             byte[] data = DevicePath(stored, t.Number, t.StartLba, t.SizeLba, t.Partition, t.File);
             byte[] xml = Xml(t.Partition, 0, t.Number, t.File);
             if (persistent)
