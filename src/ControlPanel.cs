@@ -1179,7 +1179,9 @@ internal sealed partial class ControlPanel : Form
             // before it restores: hand the fans back to the SMC here, waiting at most 2 seconds.
             if (e.CloseReason == CloseReason.WindowsShutDown)
             {
-                try { Task.Run(() => CoolingHardware.RestoreAutomaticFans()).Wait(4000); } catch (Exception) { }
+                // The cancelled worker restores the fans itself and then releases the SMC lock: wait
+                // for that, then check (and fix) them here in case it was ended first.
+                try { Task.Run(() => CoolingHardware.RestoreAutomaticFans(3500)).Wait(4500); } catch (Exception) { }
                 return;
             }
             closeAfterFanStop = true;

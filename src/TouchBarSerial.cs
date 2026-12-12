@@ -67,10 +67,14 @@ internal sealed class TouchBarSerial : IDisposable
             else { x--; columns++; }
         }
         int count = columns * TouchBarDisplay.ColumnBytes;
-        var packet = new byte[60 + count + Padding.Length];
+        int length = 60 + count + Padding.Length;
+        // One packet buffer for the session (a full frame is about 390 KB) instead of one per frame.
+        if (packetBuffer == null || packetBuffer.Length < length) packetBuffer = new byte[60 + TouchBarDisplay.Width * TouchBarDisplay.ColumnBytes + Padding.Length + TouchBarDisplay.ColumnBytes];
+        byte[] packet = packetBuffer;
+        Array.Clear(packet, 0, 60);
         Put(packet, 0, 0x00120002);
         Put(packet, 4, 9);
-        Put(packet, 12, (uint)packet.Length - 16);
+        Put(packet, 12, (uint)length - 16);
         packet[16] = 1;
         frameId = (byte)(frameId >= 0xff ? 1 : frameId + 1);
         packet[18] = frameId;
@@ -82,7 +86,7 @@ internal sealed class TouchBarSerial : IDisposable
         Buffer.BlockCopy(frame, TouchBarDisplay.HeaderSize + x * TouchBarDisplay.ColumnBytes, packet, 60, count);
         Buffer.BlockCopy(Padding, 0, packet, 60 + count, Padding.Length);
         PurgeComm(port, 0x8);   // drop any late reply so this frame's ack lines up
-        Write(packet);
+        Write(packet, length);
         // Wait for this frame's 40-byte ack. A missing or odd ack is logged, not fatal: the frame was written.
         try
         {
@@ -104,11 +108,15 @@ internal sealed class TouchBarSerial : IDisposable
         port = null;
     }
 
-    private void Write(byte[] data)
+    private byte[] packetBuffer;
+
+    private void Write(byte[] data) { Write(data, data.Length); }
+
+    private void Write(byte[] data, int length)
     {
         int written;
-        if (!WriteFile(port, data, data.Length, out written, IntPtr.Zero)) Fail("Write to the Touch Bar");
-        if (written != data.Length) throw new IOException("The Touch Bar accepted only part of the request.");
+        if (!WriteFile(port, data, length, out written, IntPtr.Zero)) Fail("Write to the Touch Bar");
+        if (written != length) throw new IOException("The Touch Bar accepted only part of the request.");
     }
 
     private byte[] Read(int size, int milliseconds)

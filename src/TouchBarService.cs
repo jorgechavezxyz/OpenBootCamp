@@ -85,6 +85,7 @@ internal sealed class TouchBarService : ServiceBase
                         try { p.Reapply(); } catch (Exception ex) { TouchBarLog.Write("Resume reapply: " + ex.Message); }
                     }
                 });
+            ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(10000)) RestoreAbandonedFans(); });
             // ThrottleStop add-on: restart it so BD PROCHOT is applied again after sleep.
             ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(3000)) ThrottleStopAddon.Keep(true); });
             WifiRecovery w = wifi;
@@ -93,9 +94,21 @@ internal sealed class TouchBarService : ServiceBase
         return true;
     }
 
+    // Fans the app left in manual mode when it (or the Mac) went down mid-run.
+    private static void RestoreAbandonedFans()
+    {
+        try
+        {
+            string done = CoolingHardware.RestoreAbandonedFans();
+            if (done != null) TouchBarLog.Write(done);
+        }
+        catch (Exception ex) { TouchBarLog.Write("Fan check: " + ex.Message); }
+    }
+
     private void Run()
     {
         TouchBarLog.Write("Service started.");
+        ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(20000)) RestoreAbandonedFans(); });
         // Start the Macs Fan Control SMC driver (demand-start) so fans and charge limit work without admin.
         try { using (var smc = new ServiceController("AppleSMC")) if (smc.Status == ServiceControllerStatus.Stopped) smc.Start(); }
         catch (Exception) { }

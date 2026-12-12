@@ -28,10 +28,50 @@ internal static partial class CoolingHardware
         return WithSmcSession(handle => ControlWithRecovery(handle, stop, progress, curves));
     }
 
-    // Puts every fan back in Apple automatic mode; used when the fan worker died mid-run.
-    internal static string RestoreAutomaticFans()
+    // Called by the service at start and after wake: fans left in manual mode with nothing driving
+    // them (the app and its fan worker were killed, or crashed with the Mac) go back to Apple's
+    // automatic control. Nothing is touched while any fan control holds the SMC lock or another
+    // fan utility runs. Returns what it did, or null when there was nothing to do.
+    internal static string RestoreAbandonedFans()
     {
-        return WithSmcSession(handle =>
+        if (!MacModels.IsMac()) return null;
+        foreach (string utility in new[] { "MacsFanControl", "smcFanControl" })
+        {
+            var running = System.Diagnostics.Process.GetProcessesByName(utility);
+            foreach (var p in running) p.Dispose();
+            if (running.Length > 0) return null;
+        }
+        using (Mutex gate = SharedMutex())
+        {
+            bool held;
+            try { held = gate.WaitOne(0); }
+            catch (AbandonedMutexException) { held = true; }   // its owner died: exactly the case to fix
+            if (!held) return null;                             // openbootcamp's fan control is running
+            try
+            {
+                using (var handle = OpenCoolingSession())
+                {
+                    int count = FanCount(handle);
+                    bool forceBits = UsesForceBits(handle);
+                    var fixedFans = new List<string>();
+                    for (int fan = 0; fan < count; fan++)
+                        if (ModeOf(handle, fan, forceBits) != 0)
+                        {
+                            string error = RestoreFanAuto(handle, fan);
+                            fixedFans.Add("fan " + (fan + 1) + (error == null ? " restored" : ": " + error));
+                        }
+                    return fixedFans.Count == 0 ? null : "Fans left in manual mode: " + String.Join(", ", fixedFans) + ".";
+                }
+            }
+            finally { gate.ReleaseMutex(); }
+        }
+    }
+
+    // Puts every fan back in Apple automatic mode; used when the fan worker died mid-run.
+    // wait: how long to wait for the SMC lock (at shutdown the fan worker is still letting go of it).
+    internal static string RestoreAutomaticFans(int wait = 1800)
+    {
+        return WithSmcSession(wait, handle =>
         {
             var failures = new List<string>();
             for (int fan = 0; fan < FanCount(handle); fan++)
@@ -55,7 +95,9 @@ internal static partial class CoolingHardware
         });
     }
 
-    private static T WithSmcSession<T>(Func<Smc, T> operation)
+    private static T WithSmcSession<T>(Func<Smc, T> operation) { return WithSmcSession(1800, operation); }
+
+    private static T WithSmcSession<T>(int wait, Func<Smc, T> operation)
     {
         if (!MacModels.IsMac())
             throw new InvalidOperationException("Fan control needs a Mac with Apple's System Management Controller.");
@@ -65,7 +107,7 @@ internal static partial class CoolingHardware
         using (gate)
         {
             bool held;
-            try { held = gate.WaitOne(1800); }
+            try { held = gate.WaitOne(wait); }
             catch (AbandonedMutexException) { held = true; }
             if (!held)
                 throw new InvalidOperationException("The Apple SMC is busy. Exit other fan utilities and retry.");
