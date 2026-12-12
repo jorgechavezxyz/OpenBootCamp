@@ -193,7 +193,7 @@ internal sealed partial class ControlPanel
                 state.Text = !installed ? "Not set up. Download ThrottleStop " + ThrottleStopAddon.Version + " (see Instructions), then choose Set up."
                     : other ? "Another copy of ThrottleStop is running. Close it: two copies fight over the same settings."
                     : running ? "Active: ThrottleStop " + ThrottleStopAddon.Version + " is running in the background."
-                    : "Set up, but ThrottleStop isn't running. Windows may have blocked its driver (Memory integrity), or it starts at the next sign-in.";
+                    : "Set up, but ThrottleStop isn't running. Choose Apply to start it. If it still doesn't run, Windows may be blocking its driver (Memory integrity).";
             };
 
             setup.Click += delegate

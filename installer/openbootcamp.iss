@@ -66,6 +66,8 @@ Name: "startup"; Description: "Start openbootcamp in the tray when I sign in"
 ; Written by the [Run] entry below as the user who started setup (HKCU here would be the elevated account).
 
 [Run]
+; After an upgrade: restart the ThrottleStop add-on (setup closed it) and repair its sign-in task.
+Filename: "{app}\{#AppExe}"; Parameters: "--throttlestop run --quiet"; Check: ThrottleStopAddon; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-setup"; StatusMsg: "Setting up the Touch Bar..."; Tasks: touchbar; Flags: waituntilterminated
 ; The background service (power limits, charge limit, lock-screen Touch Bar) is always installed.
 Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-service-setup"; StatusMsg: "Installing the openbootcamp service..."; Flags: waituntilterminated

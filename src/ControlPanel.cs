@@ -1433,6 +1433,13 @@ internal sealed partial class ControlPanel : Form
             double[] f = PowerClient.Firmware();
             return f == null || f.Length < 3 ? "unknown" : "PL1 " + f[0] + " W, PL2 " + f[1] + " W, PROCHOT events " + f[2];
         });
+        line("ThrottleStop add-on", () =>
+        {
+            bool other, running = ThrottleStopAddon.Running(out other);
+            if (!ThrottleStopAddon.Installed) return other ? "not set up; another ThrottleStop copy is running" : "not set up";
+            return (running ? "running" : "set up, not running") + ", BD PROCHOT " + (ThrottleStopAddon.BdProchotOff ? "OFF" : "on")
+                + (other ? "; another ThrottleStop copy is also running" : "");
+        });
         line("Startup volumes", () =>
         {
             var list = MacBoot.Choices();
