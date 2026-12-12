@@ -426,7 +426,26 @@ internal sealed partial class ControlPanel : Form
         y = EndCard(battery, cy);
 
         // Restart in macOS: one-time boot into macOS, the way Boot Camp and macOS `bless` do it.
-        var macos = Place(body, SmallButton("\uE7E8", "Restart in macOS"), M, y, W, 34);
+        // Keep awake (left) beside Restart in macOS (right). Click toggles; the arrow menu picks a duration.
+        var awake = Place(body, SmallButton("\uE706", "Keep awake"), M, y, (W - 6) / 2, 34);
+        awake.AccessibleDescription = "Stops the Mac from sleeping. Right-click for a time limit.";
+        Action showAwake = delegate
+        {
+            awake.Primary = KeepAwake.Active;
+            awake.Text = !KeepAwake.Active ? "Keep awake"
+                : KeepAwake.Until.HasValue ? "Awake until " + KeepAwake.Until.Value.ToString("t") : "Keeping awake";
+            awake.Invalidate();
+        };
+        awake.MouseUp += delegate(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right) KeepAwakeMenu(awake);
+        };
+        awake.Click += delegate
+        {
+            if (KeepAwake.Active) KeepAwake.Stop(); else KeepAwake.Start(null, KeepAwake.DefaultScreenOn);
+        };
+        KeepAwake.Changed += delegate { if (!awake.IsDisposed) showAwake(); };
+        var macos = Place(body, SmallButton("\uE7E8", "Restart in macOS"), M + (W + 6) / 2, y, (W - 6) / 2, 34);
         macos.Enabled = !preview;
         if (MacBoot.Find() == null)
             macos.Unavailable = "macOS is not installed on this Mac.";
@@ -487,6 +506,16 @@ internal sealed partial class ControlPanel : Form
             ToolTipText = wifiOn.HasValue ? "When the Wi-Fi driver stops responding, restart the adapter and show a notification." : "Needs the openbootcamp service." };
         wifi.Click += delegate { bool on = !wifi.Checked; wifiRecoveryState = on; System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(on)); };
         menu.Items.Add(wifi);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(KeepAwake.MenuItem());
+        menu.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    private static void KeepAwakeMenu(Control anchor)
+    {
+        var menu = new ContextMenuStrip();
+        var items = KeepAwake.MenuItem().DropDownItems;
+        while (items.Count > 0) menu.Items.Add(items[0]);   // moving an item removes it from the source
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 
@@ -984,8 +1013,22 @@ internal sealed partial class ControlPanel : Form
     private void SetUpTray()
     {
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Open openbootcamp", null, delegate { OpenFromTray(); });
-        menu.Items.Add("Quit", null, delegate { Quit(); });
+        // Rebuilt on every open so Keep awake shows its current state and time left.
+        menu.Opening += delegate
+        {
+            menu.Items.Clear();
+            menu.Items.Add("Open openbootcamp", null, delegate { OpenFromTray(); });
+            menu.Items.Add(KeepAwake.MenuItem());
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Quit", null, delegate { Quit(); });
+        };
+        menu.Items.Add("Open openbootcamp");   // placeholder so the menu opens; replaced in Opening
+        KeepAwake.Changed += delegate
+        {
+            if (trayIcon == null) return;
+            string text = KeepAwake.Active ? "openbootcamp: keeping " + (KeepAwake.Until.HasValue ? "awake until " + KeepAwake.Until.Value.ToString("t") : "awake") : "openbootcamp";
+            trayIcon.Text = text.Length > 63 ? text.Substring(0, 63) : text;
+        };
         trayIcon = new NotifyIcon
         {
             Icon = Icon ?? SystemIcons.Application, Text = "openbootcamp", ContextMenuStrip = menu, Visible = true
