@@ -57,6 +57,7 @@ internal sealed class TouchBarService : ServiceBase
     }
 
     private TouchBarHost host;
+    private int repairing;
     private PowerLimitsService powerLimits;
     private readonly object hostLock = new object();
     private WifiRecovery wifi;
@@ -103,8 +104,14 @@ internal sealed class TouchBarService : ServiceBase
             if (DateTime.UtcNow >= nextDriverCheck)
             {
                 nextDriverCheck = DateTime.UtcNow.AddMinutes(5);
-                try { TouchBarInboxSetup.RepairIfReverted(); }
-                catch (Exception ex) { TouchBarLog.Write("Touch Bar driver check: " + ex.Message); }
+                // A repair restarts the device and can take 20 s: keep the handover loop responsive.
+                if (Interlocked.CompareExchange(ref repairing, 1, 0) == 0)
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try { TouchBarInboxSetup.RepairIfReverted(); }
+                        catch (Exception ex) { TouchBarLog.Write("Touch Bar driver check: " + ex.Message); }
+                        finally { Interlocked.Exchange(ref repairing, 0); }
+                    });
             }
             try
             {

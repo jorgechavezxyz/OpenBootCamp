@@ -75,6 +75,8 @@ Filename: "{sys}\reg.exe"; Parameters: "add HKCU\Software\Microsoft\Windows\Curr
 
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-restore"; RunOnceId: "RestoreTouchBar"; Flags: waituntilterminated
+; If openbootcamp made another system the startup disk, put Windows' setting back before it goes.
+Filename: "{app}\{#AppExe}"; Parameters: "--startup-disk-windows --quiet"; RunOnceId: "RestoreStartupDisk"; Check: StartupDiskChanged; Flags: waituntilterminated
 
 [Code]
 var
@@ -167,10 +169,15 @@ end;
 // Keep only the signed SMC driver: copy applesmc.sys into openbootcamp's folder, remove the
 // Macs Fan Control app (so it can't update or replace the driver), then register the driver
 // service again from the copy. The file is Apple's signed driver as installed, unchanged.
+function StartupDiskChanged: Boolean;
+begin
+  Result := RegValueExists(HKLM, 'SOFTWARE\openbootcamp\StartupDisk', 'Saved');
+end;
+
 procedure KeepDriverOnly;
 var
   Code: Integer;
-  Source, Target, Uninstaller: String;
+  Source, Target, Uninstaller, ImagePath: String;
 begin
   Source := ExpandConstant('{commonpf32}\Macs Fan Control\applesmc.sys');
   Target := ExpandConstant('{app}\driver\applesmc.sys');
@@ -201,6 +208,13 @@ begin
     exit;
   end;
   Exec(ExpandConstant('{sys}\sc.exe'), 'start AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  // A service only marked for deletion (driver still open) keeps its old path: check it really is ours.
+  if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\AppleSMC', 'ImagePath', ImagePath) or
+     (Pos(Lowercase(ExpandConstant('{app}\driver')), Lowercase(ImagePath)) = 0) then
+  begin
+    MsgBox('The fan control driver could not be moved into openbootcamp''s folder. Restart Windows and run setup again to keep fan control and the charge limit working.', mbError, MB_OK);
+    exit;
+  end;
   RegWriteDWordValue(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver', 1);
 end;
 

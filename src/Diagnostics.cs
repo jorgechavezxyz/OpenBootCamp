@@ -164,7 +164,7 @@ internal static class Probes
     }
 
     // Elevated (--service-log <file>): copy the end of the service's Touch Bar log for the report.
-    internal static int CopyServiceLog(string file)
+    internal static int CopyServiceLog(string token)
     {
         string windir = Environment.GetEnvironmentVariable("WINDIR") ?? @"C:\Windows";
         var lines = new List<string>();
@@ -176,7 +176,7 @@ internal static class Probes
             lines.AddRange(tail);
         }
         if (lines.Count == 0) lines.Add("-- service log: none found --");
-        File.WriteAllLines(file, lines.ToArray(), Encoding.UTF8);
+        HelperOutput.Write(token, lines);
         return 0;
     }
 
@@ -209,6 +209,52 @@ internal static class Probes
         // A USB instance ID without '&' is the device's own serial number (e.g. USB\VID_05AC&PID_0277\FM78...).
         text = Regex.Replace(text, @"(\\VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}\\)(?!0+\b)([^\\&\s|]+)(?=[\s|]|$)", "$1[serial]", RegexOptions.Multiline);
         return Regex.Replace(text, @"\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b", "[mac]");
+    }
+}
+
+// Elevated helpers (--boot-entries, --service-log) hand results back through a file. The caller
+// passes only a random token; the helper writes ProgramData\openbootcamp\helper\<token>.txt
+// itself (new file only, never through a link), so it can't be pointed at another file.
+internal static class HelperOutput
+{
+    private static string Folder { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"openbootcamp\helper"); } }
+
+    internal static string NewToken() { return Guid.NewGuid().ToString("N"); }
+
+    internal static string PathFor(string token)
+    {
+        if (token == null || !Regex.IsMatch(token, "^[0-9a-f]{32}$")) throw new ArgumentException("Invalid helper token.");
+        return Path.Combine(Folder, token + ".txt");
+    }
+
+    // Elevated side.
+    internal static void Write(string token, IEnumerable<string> lines)
+    {
+        string file = PathFor(token);
+        Directory.CreateDirectory(Folder);
+        foreach (string dir in new[] { Path.GetDirectoryName(Folder), Folder })
+            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) throw new IOException("Helper folder is a link: " + dir);
+        foreach (string old in Directory.GetFiles(Folder, "*.txt"))
+            try { if (File.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddHours(-1)) File.Delete(old); } catch (Exception) { }
+        using (var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+        using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
+            foreach (string line in lines) writer.WriteLine(line);
+    }
+
+    // Caller side: runs the helper elevated and returns its output, or null if UAC was declined.
+    internal static string[] Run(string argument)
+    {
+        string token = NewToken();
+        try
+        {
+            using (var p = Process.Start(new ProcessStartInfo(Application.ExecutablePath, argument + " " + token) { UseShellExecute = true, Verb = "runas" }))
+            {
+                if (!p.WaitForExit(60000)) throw new TimeoutException("The administrator helper did not finish in time.");
+                if (p.ExitCode != 0) throw new IOException("The administrator helper failed (exit " + p.ExitCode + ").");
+            }
+            return File.ReadAllLines(PathFor(token), Encoding.UTF8);
+        }
+        catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode == 1223) return null; throw; }
     }
 }
 
@@ -284,20 +330,18 @@ internal sealed partial class ControlPanel
             admin.CheckedChanged += async delegate
             {
                 if (!admin.Checked || serviceLog != null) return;
-                string file = Path.Combine(Path.GetTempPath(), "openbootcamp-log-" + Guid.NewGuid().ToString("N") + ".txt");
                 try
                 {
-                    using (var p = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--service-log \"" + file + "\"") { UseShellExecute = true, Verb = "runas" }))
-                        await System.Threading.Tasks.Task.Run(() => p.WaitForExit(30000));
-                    serviceLog = File.ReadAllText(file, Encoding.UTF8);
-                    if (!dialog.IsDisposed) collect();
+                    string[] lines = await System.Threading.Tasks.Task.Run(() => HelperOutput.Run("--service-log"));
+                    if (dialog.IsDisposed) return;
+                    if (lines == null) { admin.Checked = false; return; }   // UAC declined
+                    serviceLog = String.Join(Environment.NewLine, lines);
+                    collect();
                 }
                 catch (Exception ex)
                 {
-                    var w = ex as System.ComponentModel.Win32Exception;
-                    if (!dialog.IsDisposed) { admin.Checked = false; if (w == null || w.NativeErrorCode != 1223) note.Text = "Couldn't read the service log: " + ex.Message; }
+                    if (!dialog.IsDisposed) { admin.Checked = false; note.Text = "Couldn't read the service log: " + ex.Message; }
                 }
-                finally { try { File.Delete(file); } catch (Exception) { } }
             };
 
             copy.Click += delegate

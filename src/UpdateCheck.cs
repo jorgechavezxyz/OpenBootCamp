@@ -87,8 +87,19 @@ internal static class UpdateCheck
     // Returns the file path; throws with a readable message on failure.
     internal static string Download(Result r, Action<int> progress)
     {
+        if (r == null || r.SetupUrl == null || String.IsNullOrEmpty(r.SetupSha256))
+            throw new InvalidDataException("There is no published checksum for this installer, so it won't be downloaded.");
+        // Earlier downloads: the installer has run by now (or was abandoned).
+        foreach (string old in Directory.GetDirectories(Path.GetTempPath(), "openbootcamp-update-*"))
+            try { if (Directory.GetCreationTimeUtc(old) < DateTime.UtcNow.AddDays(-1)) Directory.Delete(old, true); } catch (Exception) { }
         string folder = Path.Combine(Path.GetTempPath(), "openbootcamp-update-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
+        try { return Fetch(r, progress, folder); }
+        catch { try { Directory.Delete(folder, true); } catch (Exception) { } throw; }
+    }
+
+    private static string Fetch(Result r, Action<int> progress, string folder)
+    {
         string file = Path.Combine(folder, Path.GetFileName(new Uri(r.SetupUrl).LocalPath));
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         var request = (HttpWebRequest)WebRequest.Create(r.SetupUrl);
@@ -114,9 +125,8 @@ internal static class UpdateCheck
         using (var sha = SHA256.Create())
         using (var stream = File.OpenRead(file))
             actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
-        if (actual != r.SetupSha256)
+        if (!String.Equals(actual, r.SetupSha256, StringComparison.OrdinalIgnoreCase))
         {
-            try { File.Delete(file); } catch (IOException) { }
             throw new InvalidDataException("The downloaded installer doesn't match the checksum GitHub published, so it was deleted.");
         }
         return file;

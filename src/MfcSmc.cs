@@ -56,7 +56,7 @@ internal static class MfcSmc
             if (!h.IsInvalid) return h;
             int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
             h.Dispose();
-            if (error != 5 || attempt >= 30) return null;
+            if (error != 5 || attempt >= 100) return null;   // up to 5 s: fan control's setup holds the single handle that long
             System.Threading.Thread.Sleep(50);
         }
     }

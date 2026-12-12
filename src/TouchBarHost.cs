@@ -57,7 +57,15 @@ internal sealed class TouchBarHost : IDisposable
         this.layout = layout;
         this.ownership = ownership;
         repeatTimer = new Timer(delegate { Repeat(); });
-        widgetTimer = new Timer(delegate { if (ShowsWidgets()) wake.Set(); }, null, WidgetInterval, WidgetInterval);
+        widgetTimer = new Timer(delegate
+        {
+            if (disposed) return;
+            // Touch input can drop on its own (the digitizer re-enumerates) while the display stays up.
+            bool inputDead;
+            lock (sync) inputDead = input != null && !input.Running;
+            if (inputDead) { lock (sync) reconnect = true; TouchBarLog.Write("Touch input stopped; reconnecting."); }
+            if (inputDead || ShowsWidgets()) wake.Set();
+        }, null, WidgetInterval, WidgetInterval);
         retryTimer = new Timer(delegate { lock (sync) reconnect = true; wake.Set(); });
         collapseTimer = new Timer(delegate { lock (sync) if (!touching) { expanded = -1; sliderAction = 0; } wake.Set(); });
         reconnect = true;
@@ -164,6 +172,7 @@ internal sealed class TouchBarHost : IDisposable
 
     private void ResetTouch()
     {
+        if (disposed) return;
         pressed = -1;
         sliderAction = 0;
         expanded = -1;
@@ -568,6 +577,7 @@ internal sealed class TouchBarHost : IDisposable
         try { ownership.Release(); } catch (SemaphoreFullException) { }
         ownership.Dispose();
         if (userOwnership != null) userOwnership.Dispose();   // closing the last handle lets the service take over
+        wake.Dispose();
     }
 
     // Applies slider levels on a worker so slow WMI brightness calls never stall touch handling.

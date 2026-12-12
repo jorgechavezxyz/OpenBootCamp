@@ -209,7 +209,9 @@ internal static class TouchBarInboxSetup
         object chosen;
         using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"Software\openbootcamp"))
             chosen = key == null ? null : key.GetValue("TouchBarSetup");
-        if (!1.Equals(chosen) || DateTime.UtcNow - lastRepair < TimeSpan.FromHours(1)) return;
+        int on = 0;
+        try { on = Convert.ToInt32(chosen); } catch (Exception) { }
+        if (on != 1 || DateTime.UtcNow - lastRepair < TimeSpan.FromHours(1)) return;
         foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01"))
         {
             bool serial = d.DriverInfPath != null && d.DriverInfPath.Equals("usbser.inf", StringComparison.OrdinalIgnoreCase);

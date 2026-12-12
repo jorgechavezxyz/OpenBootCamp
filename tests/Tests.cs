@@ -42,6 +42,7 @@ internal static class OpenBootCampTests
         Run("Touch Bar key hit testing", KeyAt);
         Run("Touch Bar frame size", Frame);
         Run("Mac model data", Models);
+        Run("Helper output names", Helper);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed;
     }
@@ -216,6 +217,18 @@ internal static class OpenBootCampTests
         using (var wrong = new Bitmap(100, 60))
             try { TouchBarDisplay.Encode(wrong); } catch (ArgumentException) { threw = true; }
         Check(threw, "wrong-size image rejected");
+    }
+
+    private static void Helper()
+    {
+        string t = HelperOutput.NewToken();
+        Check(HelperOutput.PathFor(t).EndsWith(t + ".txt"), "token becomes a file name");
+        foreach (string bad in new[] { "..\\..\\Windows\\x", "C:\\Windows\\win.ini", "", "ABC", new string('a', 31) })
+        {
+            bool threw = false;
+            try { HelperOutput.PathFor(bad); } catch (ArgumentException) { threw = true; }
+            Check(threw, "rejects " + bad);
+        }
     }
 
     // ---- model data ----

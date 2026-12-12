@@ -214,14 +214,19 @@ internal sealed class PowerLimitsService : IDisposable
                     if (lastTime != DateTime.MinValue)
                     {
                         ulong delta = e >= last ? e - last : e + 0x100000000UL - last;
-                        watts = delta * energyUnit / (now - lastTime).TotalSeconds;
+                        double seconds = (now - lastTime).TotalSeconds;
+                        if (seconds > 0.5) watts = delta * energyUnit / seconds;   // clock changes give nonsense
                     }
                     last = e; lastTime = now;
                     // Re-assert the wanted limits every 10 s in case firmware or another tool changed them.
                     if (++tick % 2 == 0 && wanted1 > 0)
                     {
                         PowerState s = Snapshot();
-                        if (Math.Abs(s.Pl1 - wanted1) > 0.2 || Math.Abs(s.Pl2 - wanted2) > 0.2) Write(wanted1, wanted2);
+                        if (Math.Abs(s.Pl1 - wanted1) > 0.2 || Math.Abs(s.Pl2 - wanted2) > 0.2)
+                        {
+                            try { Write(wanted1, wanted2); }
+                            catch (InvalidOperationException) { wanted1 = wanted2 = 0; throw; }   // firmware lock: stop retrying every 10 s
+                        }
                     }
                     if (tick % 2 == 0) WatchFirmware();
                 }
@@ -539,7 +544,8 @@ internal static class PowerClient
         }
         catch (TimeoutException) { return "error The openbootcamp service is not running."; }
         catch (IOException ex) { return "error Lost the connection to the openbootcamp service: " + ex.Message; }
-        catch (AggregateException ex) { return "error Lost the connection to the openbootcamp service: " + ex.InnerException.Message; }
+        catch (AggregateException ex) { return "error Lost the connection to the openbootcamp service: " + (ex.InnerException ?? ex).Message; }
+        catch (Exception ex) { return "error Couldn't talk to the openbootcamp service: " + ex.Message; }
     }
 
     private static PowerState Send(string command)

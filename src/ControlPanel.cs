@@ -119,6 +119,8 @@ internal sealed partial class ControlPanel : Form
         catch (Exception) { }
     }
 
+    private static bool HelperMode;
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -149,7 +151,7 @@ internal sealed partial class ControlPanel : Form
         }
         if (args.Length > 0 && args[0] == "--startup-disk-windows")
         {
-            Environment.ExitCode = MacBoot.RestoreDefault();
+            Environment.ExitCode = MacBoot.RestoreDefault(Array.IndexOf(args, "--quiet") >= 0);
             return;
         }
         if (args.Length > 0 && args[0] == "--restart-macos")
@@ -170,8 +172,14 @@ internal sealed partial class ControlPanel : Form
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         bool preview = Array.IndexOf(args, "--preview") >= 0;
+        // Elevated one-window helpers run beside the normal app: no single-instance handover, no tray.
+        HelperMode = Array.IndexOf(args, "--startup-disk") >= 0 || Array.IndexOf(args, "--charge-limit") >= 0;
+        // Log instead of showing WinForms' crash dialog for an unexpected error in a handler.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (s, e) => TouchBarLog.Write("Unhandled UI error: " + e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (s, e) => TouchBarLog.Write("Unhandled error: " + e.ExceptionObject);
         System.Threading.Mutex instance = null;
-        if (!preview)
+        if (!preview && !HelperMode)
         {
             // One openbootcamp per session: a second launch just opens the running one.
             bool created = false;
@@ -257,7 +265,7 @@ internal sealed partial class ControlPanel : Form
         if (ClientSize.Height > available)
             ClientSize = new Size(ClientSize.Width + SystemInformation.VerticalScrollBarWidth, available);
         IntPtr ensureHandle = Handle;   // so show/toggle signals can BeginInvoke from the start
-        if (!preview)
+        if (!preview && !HelperMode)
         {
             SetUpTray();
             ListenForShow();
@@ -1232,7 +1240,11 @@ internal sealed partial class ControlPanel : Form
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == ResumeAutomatic)
         {
             ResumeTouchBar();
-            BeginInvoke((Action)(async () => await AfterResume()));
+            BeginInvoke((Action)(async () =>
+            {
+                try { await AfterResume(); }
+                catch (Exception ex) { TouchBarLog.Write("After resume: " + ex.Message); }
+            }));
         }
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == Suspend && fanControlStop != null)
         {
@@ -1529,13 +1541,11 @@ internal sealed partial class ControlPanel
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("Find Linux and other systems (administrator)\u2026", null, async delegate
                 {
-                    string file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "openbootcamp-boot-" + Guid.NewGuid().ToString("N") + ".txt");
                     try
                     {
-                        using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, "--boot-entries \"" + file + "\"")
-                            { UseShellExecute = true, Verb = "runas" }))
-                            await System.Threading.Tasks.Task.Run(() => p.WaitForExit(30000));
-                        var more = await System.Threading.Tasks.Task.Run(() => MacBoot.ReadEntries(file));
+                        string[] lines = await System.Threading.Tasks.Task.Run(() => HelperOutput.Run("--boot-entries"));
+                        if (lines == null) return;   // UAC declined
+                        var more = await System.Threading.Tasks.Task.Run(() => MacBoot.ReadEntries(lines));
                         if (IsDisposed) return;
                         choices.AddRange(more);
                         if (more.Count == 0) status.Text = "The firmware lists no other operating systems on this disk.";
@@ -1543,7 +1553,6 @@ internal sealed partial class ControlPanel
                     }
                     catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode != 1223) status.Text = ex.Message; }
                     catch (Exception ex) { status.Text = "Could not read the startup entries: " + ex.Message; }
-                    finally { try { System.IO.File.Delete(file); } catch (Exception) { } }
                 });
             }
             menu.Show(macos, new Point(0, macos.Height));
