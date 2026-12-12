@@ -1,0 +1,388 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+// Optional ThrottleStop add-on. openbootcamp has no way to change BD PROCHOT itself (PawnIO does
+// not allow that register), so it can drive one pinned copy of ThrottleStop that the user downloads.
+// openbootcamp keeps the copy in its own folder, writes ThrottleStop's whole settings file, and
+// turns on only BD PROCHOT control. Every other ThrottleStop feature stays at its default (off),
+// so nothing collides with openbootcamp's power limits, Speed Shift or turbo settings.
+internal static class ThrottleStopAddon
+{
+    internal const string Version = "9.7.3";
+    // TechPowerUp's published SHA-256 of ThrottleStop_9.7.3.zip, and of the ThrottleStop.exe inside it.
+    internal const string ZipSha256 = "7B5E1A650A845CDAB200BD6A7766D8F56AE458F633A6F2F3DF5A9EC72847098A";
+    internal const string ExeSha256 = "52D86D3D0EC54D3B2F4FB7BD87DD44111EB770719AF03AED3071935A62312BA2";
+    internal const string DocsUrl = Probes.Repo + "/blob/main/docs/THROTTLESTOP.md";
+    internal const string DownloadUrl = "https://www.techpowerup.com/download/techpowerup-throttlestop/";
+    private const long MaxFile = 16L << 20;
+    private const string TaskName = @"openbootcamp\ThrottleStop";
+    private const string KeyPath = @"SOFTWARE\openbootcamp\ThrottleStop";
+
+    // Options1 bits, mapped on 9.7.3: 0x20 = BD PROCHOT enabled, 0x2000 = "Turn On" (apply settings).
+    internal const uint DefaultOptions = 0x00300120, BdProchotBit = 0x20, TurnOnBit = 0x2000;
+
+    internal static string Folder { get { return Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "throttlestop"); } }
+    internal static string ExePath { get { return Path.Combine(Folder, "ThrottleStop.exe"); } }
+    private static string IniPath { get { return Path.Combine(Folder, "ThrottleStop.ini"); } }
+
+    internal static bool Installed { get { return File.Exists(ExePath); } }
+
+    internal static bool BdProchotOff
+    {
+        get
+        {
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(KeyPath))
+                    return k != null && Convert.ToInt32(k.GetValue("BdProchotOff", 0)) == 1;
+            }
+            catch (Exception) { return false; }
+        }
+    }
+
+    // Our copy is running, or (for the conflict warning) a copy from somewhere else is.
+    internal static bool Running(out bool otherCopy)
+    {
+        otherCopy = false;
+        bool ours = false;
+        foreach (Process p in Process.GetProcessesByName("ThrottleStop"))
+            using (p)
+            {
+                string path = null;
+                try { path = p.MainModule.FileName; } catch (Exception) { }
+                // An elevated process hides its path from a normal one: count it as ours if ours is installed.
+                if (path == null ? Installed : String.Equals(path, ExePath, StringComparison.OrdinalIgnoreCase)) ours = true;
+                else otherCopy = true;
+            }
+        return ours;
+    }
+
+    // ── Finding and checking the user's download ──
+
+    internal static string Sha256(byte[] data)
+    {
+        using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "");
+    }
+
+    private static byte[] ReadSmall(string path)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists || info.Length > MaxFile || info.Length == 0) return null;
+        return File.ReadAllBytes(path);
+    }
+
+    // "zip", "exe", or null if the file is not exactly the pinned release. Identified by content, not name.
+    internal static string Identify(byte[] data)
+    {
+        if (data == null) return null;
+        string hash = Sha256(data);
+        if (String.Equals(hash, ZipSha256, StringComparison.OrdinalIgnoreCase)) return "zip";
+        if (String.Equals(hash, ExeSha256, StringComparison.OrdinalIgnoreCase)) return "exe";
+        return null;
+    }
+
+    internal static string Identify(string path)
+    {
+        try { return Identify(ReadSmall(path)); } catch (Exception) { return null; }
+    }
+
+    // Looks on the Desktop and in Downloads (top level only) for the pinned zip or exe.
+    internal static string Find()
+    {
+        var folders = new List<string> { Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) };
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (profile.Length > 0) folders.Add(Path.Combine(profile, "Downloads"));
+        foreach (string folder in folders)
+        {
+            if (!Directory.Exists(folder)) continue;
+            string[] files;
+            try { files = Directory.GetFiles(folder); } catch (Exception) { continue; }
+            foreach (string f in files)
+            {
+                string ext = Path.GetExtension(f).ToLowerInvariant();
+                if ((ext == ".zip" || ext == ".exe") && Identify(f) != null) return f;
+            }
+        }
+        return null;
+    }
+
+    // The exe from the pinned zip or exe bytes; null if anything does not match.
+    internal static byte[] ExtractExe(byte[] data)
+    {
+        string kind = Identify(data);
+        if (kind == "exe") return data;
+        if (kind != "zip") return null;
+        using (var zip = new ZipArchive(new MemoryStream(data), ZipArchiveMode.Read))
+            foreach (ZipArchiveEntry e in zip.Entries)
+            {
+                if (!String.Equals(e.Name, "ThrottleStop.exe", StringComparison.OrdinalIgnoreCase) || e.Length > MaxFile) continue;
+                using (Stream s = e.Open())
+                using (var m = new MemoryStream())
+                {
+                    s.CopyTo(m);
+                    byte[] exe = m.ToArray();
+                    return Identify(exe) == "exe" ? exe : null;
+                }
+            }
+        return null;
+    }
+
+    // ── ThrottleStop's settings file ──
+
+    // ThrottleStop 9.7.3's own fresh settings file: every optional feature off, power-limit controls
+    // disabled, one profile, no battery profile switching, no hotkeys, no log.
+    private static readonly string[] DefaultIni =
+    {
+        "[ThrottleStop]",
+        "StartFailed=0",
+        "DTSAlarm=1",
+        "GPUAlarm=105",
+        "LowBattPercent=0",
+        "Profile=0",
+        "ProfileName1=Performance",
+        "ProfileName2=Game",
+        "ProfileName3=Internet",
+        "ProfileName4=Battery",
+        "Options1=0x00300120",
+        "Options2=0x00300120",
+        "Options3=0x00300120",
+        "Options4=0x00300120",
+        "DutyCycle1=16",
+        "DutyCycle2=16",
+        "DutyCycle3=16",
+        "DutyCycle4=16",
+        "EIST=15",
+        "DTSButton=0",
+        "ColorIndex=0",
+        "CPUColor=0xFFFFFF",
+        "GPUColor=0xFFFFFF",
+        "CPUMHzColor=0xFFFFFF",
+        "PowerColor=0xFFFFFF",
+        "MainIcon=1",
+        "CPUIcon=0",
+        "GPUIcon=0",
+        "CPUMHzIcon=0",
+        "PowerIcon=0",
+        "GridLines=1",
+        "BlackIcon=0",
+        "LogoMin=1",
+        "TaskBar=0",
+        "NoTitleBar=0",
+        "ZeroChipset=0",
+        "TimePeriodAC=16",
+        "NewWinProfile=0x000000",
+        "NewCStateLimit=0x8888",
+        "HaswellOverclock=0",
+        "WDBoost=1",
+        "BatteryMonitoring=0",
+        "DCExitTime=0",
+        "BeforeRunProgram=15",
+        "BatteryButton=0",
+        "PSMinimum=35",
+        "Payload1=0x1700",
+        "Payload2=0x1700",
+        "Payload3=0x1700",
+        "Payload4=0x1700",
+        "DisableSafeStart=0",
+        "EnPerfPref0=128",
+        "EnPerfPref1=128",
+        "EnPerfPref2=128",
+        "EnPerfPref3=128",
+        "SSTEPP=0",
+        "Color00=0x202020",
+        "Color01=0xFFFFFF",
+        "Color02=0x293DA3",
+        "Color03=0x1F199F",
+        "Color04=0x0000E8",
+        "Color05=0x303030",
+        "Color06=0xFFFFFF",
+        "Color07=0x293DA3",
+        "Color08=0x202020",
+        "Color09=0xFFFFFF",
+        "Color10=0x202020",
+        "Color11=0xFFFFFF",
+        "Color12=0xDD5496",
+        "Color13=0xDD3E8B",
+        "Color14=0xE85CA2",
+        "Color15=0x404040",
+        "Color16=0xFFFFFF",
+        "Color17=0xDD3E8B",
+        "Color18=0x202020",
+        "Color19=0xFFFFFF",
+        "Color20=0xF0F0F0",
+        "Color21=0x000000",
+        "Color22=0xDCDCDC",
+        "Color23=0xDCDCDC",
+        "Color24=0x000000",
+        "Color25=0xE1E1E1",
+        "Color26=0x000000",
+        "Color27=0xD77800",
+        "Color28=0xFFFFFF",
+        "Color29=0x000000",
+        "Color30=0x202020",
+        "Color31=0xFFFFFF",
+        "Color32=0x293DA3",
+        "Color33=0x1F199F",
+        "Color34=0x0000E8",
+        "Color35=0x303030",
+        "Color36=0xFFFFFF",
+        "Color37=0x293DA3",
+        "Color38=0x202020",
+        "Color39=0xFFFFFF",
+        "HotKey0=0x0",
+        "HotKey1=0x0",
+        "HotKey2=0x0",
+        "HotKey3=0x0",
+        "HotKey4=0x0",
+        "MiniMode=0",
+        "SuperMiniMode=0",
+        "StopMonitoring=0",
+        "RowHeight=20",
+        "HeadingView=0",
+    };
+
+    internal static string BuildIni(bool bdProchotOff, string logFolder)
+    {
+        uint options = DefaultOptions | TurnOnBit;
+        if (bdProchotOff) options &= ~BdProchotBit;
+        var b = new StringBuilder();
+        foreach (string line in DefaultIni)
+        {
+            if (line.StartsWith("Options1=", StringComparison.Ordinal))
+                b.Append("Options1=0x").Append(options.ToString("X8")).Append("\r\n");
+            else
+                b.Append(line).Append("\r\n");
+            if (line.StartsWith("ProfileName4=", StringComparison.Ordinal))
+                b.Append("LogFileDirectory=").Append(logFolder).Append("\r\n");
+        }
+        return b.ToString();
+    }
+
+    // ── Elevated helper: --throttlestop install <file> | apply <0|1> | run | remove [--quiet] ──
+
+    internal static int RunElevated(string[] args)
+    {
+        bool quiet = Array.IndexOf(args, "--quiet") >= 0;
+        try
+        {
+            string verb = args.Length > 1 ? args[1] : "";
+            if (verb == "run") { Start(); return 0; }
+            if (verb == "install" && args.Length > 2) { Install(args[2]); return 0; }
+            if (verb == "apply" && args.Length > 2) { Apply(args[2] == "1"); return 0; }
+            if (verb == "remove")
+            {
+                bool wasOff = BdProchotOff;
+                Remove();
+                if (!quiet && wasOff)
+                    MessageBox.Show("The ThrottleStop add-on is removed. Restart Windows to turn BD PROCHOT back on.", "openbootcamp", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return 0;
+            }
+            return 2;
+        }
+        catch (Exception ex)
+        {
+            TouchBarLog.Write("ThrottleStop add-on: " + ex.Message);
+            if (!quiet) MessageBox.Show(ex.Message, "ThrottleStop add-on", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return 1;
+        }
+    }
+
+    private static void Install(string source)
+    {
+        // Read once and check those exact bytes: the file cannot be swapped after the check.
+        byte[] exe = ExtractExe(ReadSmall(source));
+        if (exe == null)
+            throw new InvalidOperationException("That file isn't ThrottleStop " + Version + " from TechPowerUp. Download exactly that version, then try again.");
+        Stop();
+        Directory.CreateDirectory(Folder);
+        File.WriteAllBytes(ExePath, exe);
+        WriteIni();
+        Schtasks("/create /tn \"" + TaskName + "\" /tr \"\\\"" + Application.ExecutablePath + "\\\" --throttlestop run\" /sc onlogon /rl highest /f");
+        Start();
+    }
+
+    private static void Apply(bool bdProchotOff)
+    {
+        if (!Installed) throw new InvalidOperationException("The ThrottleStop add-on isn't set up.");
+        using (RegistryKey k = Registry.LocalMachine.CreateSubKey(KeyPath))
+            k.SetValue("BdProchotOff", bdProchotOff ? 1 : 0, RegistryValueKind.DWord);
+        Stop();
+        Start();
+    }
+
+    private static void Remove()
+    {
+        Stop();
+        Schtasks("/delete /tn \"" + TaskName + "\" /f", true);
+        try { Registry.LocalMachine.DeleteSubKeyTree(KeyPath, false); } catch (Exception) { }
+        if (Directory.Exists(Folder)) Directory.Delete(Folder, true);
+    }
+
+    // Rewrites the settings file from the template every time, so a change made in ThrottleStop's
+    // own window (or a stale file) never survives a start.
+    private static void WriteIni()
+    {
+        File.WriteAllText(IniPath, BuildIni(BdProchotOff, Path.Combine(Folder, "Logs")), Encoding.ASCII);
+    }
+
+    private static void Start()
+    {
+        if (!Installed) return;
+        bool other;
+        if (Running(out other)) return;
+        if (Identify(ExePath) != "exe") throw new InvalidOperationException("The ThrottleStop copy in openbootcamp's folder was changed. Remove the add-on and set it up again.");
+        WriteIni();
+        using (Process p = Process.Start(new ProcessStartInfo(ExePath) { WorkingDirectory = Folder, UseShellExecute = false }))
+        {
+            // ThrottleStop ignores the minimized start request and shows its window late:
+            // keep minimizing it until it has stayed minimized for a couple of seconds.
+            int settled = 0;
+            for (int i = 0; i < 60 && settled < 4 && !p.HasExited; i++)
+            {
+                System.Threading.Thread.Sleep(500);
+                p.Refresh();
+                IntPtr w = p.MainWindowHandle;
+                if (w == IntPtr.Zero) continue;
+                if (IsIconic(w)) settled++;
+                else { settled = 0; ShowWindow(w, 6); }
+            }
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr window, int command);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr window);
+
+    // Closes our copy (ThrottleStop saves its file on exit, so the next start rewrites it).
+    private static void Stop()
+    {
+        foreach (Process p in Process.GetProcessesByName("ThrottleStop"))
+            using (p)
+            {
+                string path = null;
+                try { path = p.MainModule.FileName; } catch (Exception) { }
+                if (!String.Equals(path, ExePath, StringComparison.OrdinalIgnoreCase)) continue;
+                try { p.CloseMainWindow(); } catch (Exception) { }
+                if (!p.WaitForExit(8000)) { try { p.Kill(); p.WaitForExit(3000); } catch (Exception) { } }
+            }
+    }
+
+    private static void Schtasks(string arguments, bool ignoreFailure = false)
+    {
+        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), arguments)
+        { UseShellExecute = false, CreateNoWindow = true };
+        using (Process p = Process.Start(info))
+        {
+            p.WaitForExit(30000);
+            if (!ignoreFailure && p.ExitCode != 0) throw new InvalidOperationException("Could not set up ThrottleStop to start at sign-in (schtasks " + p.ExitCode + ").");
+        }
+    }
+}

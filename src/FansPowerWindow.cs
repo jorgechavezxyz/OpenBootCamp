@@ -152,6 +152,81 @@ internal sealed partial class ControlPanel
         }
     }
 
+    // Runs openbootcamp elevated with the given arguments and waits. False if UAC was declined or it failed.
+    private static bool RunAddonHelper(string arguments)
+    {
+        try
+        {
+            using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, "--throttlestop " + arguments) { UseShellExecute = true, Verb = "runas" }))
+            {
+                p.WaitForExit(120000);
+                return p.HasExited && p.ExitCode == 0;
+            }
+        }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    private static void ShowThrottleStopAddon(Form owner)
+    {
+        using (Form dialog = Theme.NewWindow("ThrottleStop add-on", 430, 330))
+        {
+            Place(dialog, new Caption("Lets openbootcamp turn off BD PROCHOT, the signal your Mac's power controller uses to slow the CPU, "
+                + "through ThrottleStop " + ThrottleStopAddon.Version + ". Everything else in ThrottleStop stays off, so it never touches "
+                + "openbootcamp's power limits, Speed Shift or turbo settings.", 9.5f, Theme.Muted), 18, 12, 394, 84);
+            var state = Place(dialog, new Caption("", 10.5f), 18, 100, 394, 44);
+            var bd = Place(dialog, new Check("Turn off BD PROCHOT"), 18, 148, 394, 26);
+            Place(dialog, new Caption("Only if your Mac throttles with a healthy charger and battery. With it off, a worn battery or weak charger "
+                + "can cause sudden shutdowns under load. Untick it and choose Apply to turn it back on.", 9f, Theme.Muted), 44, 176, 368, 56);
+            var setup = Place(dialog, new FlatButton("", "Set up…", true), 18, 244, 120, 36);
+            var apply = Place(dialog, new FlatButton("", "Apply", true), 18, 244, 120, 36);
+            var remove = Place(dialog, new FlatButton("", "Remove"), 146, 244, 120, 36);
+            var help = Place(dialog, new FlatButton("", "Instructions"), 292, 244, 120, 36);
+            help.Click += delegate { try { System.Diagnostics.Process.Start(ThrottleStopAddon.DocsUrl); } catch (Exception) { } };
+
+            Action refresh = delegate
+            {
+                bool other, installed = ThrottleStopAddon.Installed;
+                bool running = ThrottleStopAddon.Running(out other);
+                setup.Visible = !installed;
+                apply.Visible = remove.Visible = bd.Enabled = installed;
+                bd.Checked = installed && ThrottleStopAddon.BdProchotOff;
+                state.Text = !installed ? "Not set up. Download ThrottleStop " + ThrottleStopAddon.Version + " (see Instructions), then choose Set up."
+                    : other ? "Another copy of ThrottleStop is running. Close it: two copies fight over the same settings."
+                    : running ? "Active: ThrottleStop " + ThrottleStopAddon.Version + " is running in the background."
+                    : "Set up, but ThrottleStop isn't running. Windows may have blocked its driver (Memory integrity), or it starts at the next sign-in.";
+            };
+
+            setup.Click += delegate
+            {
+                string file = ThrottleStopAddon.Find();
+                if (file == null)
+                    using (var pick = new OpenFileDialog { Title = "Choose ThrottleStop " + ThrottleStopAddon.Version, Filter = "ThrottleStop download (*.zip;*.exe)|*.zip;*.exe" })
+                    {
+                        if (pick.ShowDialog(dialog) != DialogResult.OK) return;
+                        file = pick.FileName;
+                    }
+                if (ThrottleStopAddon.Identify(file) == null)
+                {
+                    MessageBox.Show(dialog, "That file isn't ThrottleStop " + ThrottleStopAddon.Version + " from TechPowerUp. Download exactly that version (see Instructions).",
+                        "ThrottleStop add-on", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (!RunAddonHelper("install \"" + file + "\"")) { refresh(); return; }
+                if (MessageBox.Show(dialog, "ThrottleStop is set up in openbootcamp's folder. Move the downloaded copy (" + Path.GetFileName(file) + ") to the Recycle Bin?",
+                    "ThrottleStop add-on", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    try { Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(file, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin); }
+                    catch (Exception) { }
+                }
+                refresh();
+            };
+            apply.Click += delegate { RunAddonHelper("apply " + (bd.Checked ? "1" : "0")); refresh(); };
+            remove.Click += delegate { RunAddonHelper("remove"); refresh(); };
+            refresh();
+            Theme.ShowScaled(dialog, owner);
+        }
+    }
+
     private void ShowFansAndPower()
     {
         using (Form dialog = Theme.NewWindow("Fans and Power — " + FriendlyModel(model), 760, 620))
@@ -193,6 +268,9 @@ internal sealed partial class ControlPanel
             var energyPreference = Place(dialog, new FlatButton("", "Speed Shift EPP…"), L, y + 52, LW, 36);
             energyPreference.Enabled = !preview;
             energyPreference.Click += delegate { ShowEnergyPreference(dialog); };
+            var throttleStop = Place(dialog, new FlatButton("", "ThrottleStop add-on…"), L, y + 96, LW, 36);
+            throttleStop.Enabled = !preview;
+            throttleStop.Click += delegate { ShowThrottleStopAddon(dialog); };
 
             // ── Fan curves ──
             Place(dialog, new Header("", "Fan Curves"), R, 16, RW, 30);

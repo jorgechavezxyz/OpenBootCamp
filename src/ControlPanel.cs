@@ -154,6 +154,11 @@ internal sealed partial class ControlPanel : Form
             Environment.ExitCode = MacBoot.RestoreDefault(Array.IndexOf(args, "--quiet") >= 0);
             return;
         }
+        if (args.Length > 1 && args[0] == "--throttlestop")
+        {
+            Environment.ExitCode = ThrottleStopAddon.RunElevated(args);
+            return;
+        }
         if (args.Length > 0 && args[0] == "--restart-macos")
         {
             Environment.ExitCode = MacBoot.RunElevated(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null);

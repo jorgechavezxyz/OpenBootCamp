@@ -24,6 +24,18 @@ internal static class OpenBootCampTests
         Check(ok, name);
     }
 
+    private static void ThrottleStop()
+    {
+        string on = ThrottleStopAddon.BuildIni(false, @"C:\x\Logs"), off = ThrottleStopAddon.BuildIni(true, @"C:\x\Logs");
+        Check(on.Contains("Options1=0x00302120\r\n"), "default: Turn On added, BD PROCHOT kept on");
+        Check(off.Contains("Options1=0x00302100\r\n"), "BD PROCHOT off clears only bit 0x20");
+        Check(on.Contains("Options2=0x00300120\r\n") && on.Contains("Profile=0\r\n"), "other profiles untouched, profile 1 active");
+        Check(on.Contains("SSTEPP=0\r\n") && on.Contains("BatteryMonitoring=0\r\n") && !on.Contains("PowerLimit"), "EPP, battery switching and power limits stay off");
+        Check(on.Contains("LogFileDirectory=C:\\x\\Logs\r\n"), "log folder written");
+        Check(ThrottleStopAddon.Identify(Encoding.ASCII.GetBytes("not throttlestop")) == null, "wrong file refused");
+        Check(ThrottleStopAddon.Identify((byte[])null) == null && ThrottleStopAddon.ExtractExe(new byte[10]) == null, "empty or unknown refused");
+    }
+
     private static void Run(string name, Action test)
     {
         try { test(); }
@@ -44,6 +56,7 @@ internal static class OpenBootCampTests
         Run("Mac model data", Models);
         Run("Helper output names", Helper);
         Run("Device path helpers", PathHelpers);
+        Run("ThrottleStop add-on", ThrottleStop);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed;
     }

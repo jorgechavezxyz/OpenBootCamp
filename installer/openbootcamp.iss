@@ -83,6 +83,7 @@ Type: filesandordirs; Name: "{commonappdata}\openbootcamp"
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-restore"; RunOnceId: "RestoreTouchBar"; Flags: waituntilterminated
 ; If openbootcamp made another system the startup disk, put Windows' setting back before it goes.
+Filename: "{app}\{#AppExe}"; Parameters: "--throttlestop remove --quiet"; RunOnceId: "RemoveThrottleStop"; Check: ThrottleStopAddon; Flags: waituntilterminated
 Filename: "{app}\{#AppExe}"; Parameters: "--startup-disk-windows --quiet"; RunOnceId: "RestoreStartupDisk"; Check: StartupDiskChanged; Flags: waituntilterminated
 
 [Code]
@@ -179,6 +180,11 @@ end;
 // Keep only the signed SMC driver: copy applesmc.sys into openbootcamp's folder, remove the
 // Macs Fan Control app (so it can't update or replace the driver), then register the driver
 // service again from the copy. The file is Apple's signed driver as installed, unchanged.
+function ThrottleStopAddon: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\throttlestop\ThrottleStop.exe'));
+end;
+
 function StartupDiskChanged: Boolean;
 begin
   Result := RegValueExists(HKLM, 'SOFTWARE\openbootcamp\StartupDisk', 'Saved');

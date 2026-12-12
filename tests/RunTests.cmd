@@ -8,7 +8,7 @@ copy /y "%ROOT%\third-party\HidSharp\HidSharp.dll" "%~dp0bin\" >nul
 copy /y "%ROOT%\third-party\NAudio\NAudio.Core.dll" "%~dp0bin\" >nul
 copy /y "%ROOT%\third-party\NAudio\NAudio.Wasapi.dll" "%~dp0bin\" >nul
 "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:exe /platform:x64 /main:OpenBootCampTests "/out:%~dp0bin\tests.exe" ^
- /reference:System.Management.dll /reference:System.Core.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll ^
+ /reference:System.Management.dll /reference:System.Core.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:Microsoft.VisualBasic.dll ^
  /reference:System.ServiceProcess.dll /reference:"%ROOT%\third-party\HidSharp\HidSharp.dll" ^
  /reference:"%WINDIR%\Microsoft.NET\assembly\GAC_MSIL\netstandard\v4.0_2.0.0.0__cc7b13ffcd2ddd51\netstandard.dll" ^
  /reference:"%ROOT%\third-party\NAudio\NAudio.Core.dll" /reference:"%ROOT%\third-party\NAudio\NAudio.Wasapi.dll" ^

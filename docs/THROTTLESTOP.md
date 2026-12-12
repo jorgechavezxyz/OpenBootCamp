@@ -1,0 +1,29 @@
+# ThrottleStop add-on (optional, advanced)
+
+openbootcamp can't change **BD PROCHOT** by itself: the driver it uses for CPU power (PawnIO) doesn't allow that register. If you want that control, openbootcamp can drive one specific copy of [ThrottleStop](https://www.techpowerup.com/download/techpowerup-throttlestop/), the free tool from TechPowerUp. openbootcamp doesn't include ThrottleStop; you download it yourself.
+
+## What it does
+
+- Turns **BD PROCHOT** off (or back on) from openbootcamp. BD PROCHOT is the signal your Mac's power controller sends to slow the CPU, for example with a weak charger or a worn battery.
+- Nothing else. openbootcamp writes ThrottleStop's whole settings file, with every other feature at ThrottleStop's own default (off): power limits, Speed Shift, turbo, multipliers, clock modulation, profiles, hotkeys and battery switching. So ThrottleStop never fights openbootcamp's power limits or Speed Shift settings.
+- Undervolting isn't offered. Apple's firmware locks it on T2 Macs.
+
+**Only turn off BD PROCHOT if your Mac throttles with a healthy charger and battery.** With it off, a weak charger or worn battery can cause sudden shutdowns under load. To turn it back on, untick it and choose **Apply**, or remove the add-on and restart.
+
+## Setup
+
+1. Download **ThrottleStop 9.7.3** from [TechPowerUp](https://www.techpowerup.com/download/techpowerup-throttlestop/). It must be exactly this version: openbootcamp checks the file's SHA-256 and refuses anything else.
+   - Zip SHA-256: `7B5E1A650A845CDAB200BD6A7766D8F56AE458F633A6F2F3DF5A9EC72847098A`
+2. Save the zip to your **Desktop** (Downloads works too). You don't need to unzip, rename or run it, and don't change any ThrottleStop settings.
+3. In openbootcamp, open **Fans and Power → ThrottleStop add-on… → Set up…** and approve the administrator prompt.
+4. openbootcamp copies ThrottleStop into its own folder (`Program Files\openbootcamp\throttlestop`), starts it minimized at every sign-in, and offers to move your download to the Recycle Bin.
+5. Tick **Turn off BD PROCHOT** and choose **Apply**.
+
+## Good to know
+
+- Each time it starts, openbootcamp rewrites ThrottleStop's settings from its template. Changes made in ThrottleStop's own window don't last.
+- Close any other copy of ThrottleStop: two copies would fight over the same settings.
+- Windows can block ThrottleStop's driver when **Memory integrity** (Core isolation) is on. The add-on then shows "isn't running".
+- **Remove** (or uninstalling openbootcamp) stops ThrottleStop and deletes the copy, its settings and the sign-in task. Restart afterwards to get BD PROCHOT back on.
+
+ThrottleStop is © TechPowerUp. openbootcamp isn't affiliated with TechPowerUp.
