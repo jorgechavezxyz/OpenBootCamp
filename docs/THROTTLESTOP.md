@@ -15,8 +15,8 @@ openbootcamp can't change **BD PROCHOT** by itself: the driver it uses for CPU p
 1. Download **ThrottleStop 9.7.3** from [TechPowerUp](https://www.techpowerup.com/download/techpowerup-throttlestop/). It must be exactly this version: openbootcamp checks the file's SHA-256 and refuses anything else.
    - Zip SHA-256: `7B5E1A650A845CDAB200BD6A7766D8F56AE458F633A6F2F3DF5A9EC72847098A`
 2. Save the zip to your **Desktop** (Downloads works too). You don't need to unzip, rename or run it, and don't change any ThrottleStop settings.
-3. In openbootcamp, open **Fans and Power → ThrottleStop add-on… → Set up…** and approve the administrator prompt.
-4. openbootcamp copies ThrottleStop into its own folder (`Program Files\openbootcamp\throttlestop`), starts it hidden at every sign-in (on a private desktop: no window, no tray icon), and offers to move your download to the Recycle Bin.
+3. In openbootcamp, open **Fans and Power → ThrottleStop add-on… → Set up…**. openbootcamp finds the file on your Desktop or in Downloads and asks to use it. Choose **No** to browse for it instead: you can pick the zip, or `ThrottleStop.exe` if you already unzipped it, from any folder and under any name. Then approve the administrator prompt.
+4. openbootcamp checks the file and copies `ThrottleStop.exe` into its own folder (`Program Files\openbootcamp\throttlestop`, which only administrators can change). Only that copy is ever run. It starts it hidden at every sign-in (on a private desktop: no window, no tray icon), and offers to move your download to the Recycle Bin.
 5. Tick **Turn off BD PROCHOT** and choose **Apply**.
 
 ## Good to know

@@ -199,8 +199,15 @@ internal sealed partial class ControlPanel
             setup.Click += delegate
             {
                 string file = ThrottleStopAddon.Find();
+                if (file != null)
+                {
+                    DialogResult use = MessageBox.Show(dialog, "Found ThrottleStop " + ThrottleStopAddon.Version + ":\n" + file + "\n\nUse this file? Choose No to pick another one.",
+                        "ThrottleStop add-on", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                    if (use == DialogResult.Cancel) return;
+                    if (use == DialogResult.No) file = null;
+                }
                 if (file == null)
-                    using (var pick = new OpenFileDialog { Title = "Choose ThrottleStop " + ThrottleStopAddon.Version, Filter = "ThrottleStop download (*.zip;*.exe)|*.zip;*.exe" })
+                    using (var pick = new OpenFileDialog { Title = "Choose ThrottleStop " + ThrottleStopAddon.Version, Filter = "ThrottleStop zip or ThrottleStop.exe (*.zip;*.exe)|*.zip;*.exe" })
                     {
                         if (pick.ShowDialog(dialog) != DialogResult.OK) return;
                         file = pick.FileName;

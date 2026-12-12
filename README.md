@@ -42,6 +42,7 @@ Apple stopped improving Boot Camp years ago. On Windows, an Intel Mac runs hot o
 | ⚡ **CPU power** | **Quiet / Balanced / Turbo / Custom** presets that set real package power limits (PL1 sustained, PL2 burst). Built from a per-model database of Apple's measured limits and Intel's ratings, with a live watt readout. |
 | **Speed Shift EPP** | Set separate plugged-in and battery energy preferences in **Fans and Power → Speed Shift EPP**. Applies to the active Windows power plan on compatible hardware. |
 | ⌨️ **Touch Bar** | Custom layouts, per-app layouts, an Fn layer that looks like macOS, animated brightness and volume sliders, app and website keys — shown even on the lock screen. Uses Windows' own USB drivers, so Apple's driver can be restored at any time; if a Windows or Boot Camp update puts Apple's driver back, it repairs itself. |
+| 🧯 **ThrottleStop add-on** | Optional: turn off **BD PROCHOT** through a ThrottleStop copy you download. It runs hidden, and every other ThrottleStop feature stays off. See [THROTTLESTOP.md](docs/THROTTLESTOP.md). |
 | 🔋 **Battery** | Health, cycle count and a **charge limit** (50–100 %) stored in the SMC on compatible MacBooks with the signed Macs Fan Control SMC driver. |
 | 📶 **Wi-Fi recovery** | When the Wi-Fi driver hangs ("adapter is not functioning properly"), the adapter is restarted automatically and you get a notification instead of a reboot. |
 | 🧩 **Drivers** | The installer looks up your exact model in Apple's catalog, downloads the matching Boot Camp package, verifies it, and installs only the drivers your hardware is missing. Setup can install Precision Touchpad support on eligible older MacBooks. |
@@ -83,7 +84,7 @@ More detail is in [ROADMAP.md](docs/ROADMAP.md) and [TESTING.md](docs/TESTING.md
 
 ## Install
 
-Download `openbootcamp-setup-0.4.3.exe` from the [v0.4.3 pre-release](../../releases/tag/v0.4.3), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
+Download `openbootcamp-setup-0.4.4.exe` from the [v0.4.4 pre-release](../../releases/tag/v0.4.4), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
 
 - installs any **Apple drivers** your Mac is missing, straight from Apple, verified against Apple's catalog checksums;
 - installs the **fan control driver** (one checkbox, on by default): the Macs Fan Control release is downloaded, verified by SHA-256, and removed again, keeping only its signed SMC driver;
