@@ -409,16 +409,20 @@ internal static class TouchBarRenderer
                     float amt = state == null ? 0 : down ? state.PressAmount : state.Released == i ? state.ReleaseAmount : 0;
                     using (GraphicsPath path = RoundPath(panel, radius))
                     {
-                        Region clip = g.Clip;
-                        g.SetClip(path, CombineMode.Intersect);
-                        DrawKey(g, key, 0, amt, state != null && state.Highlight == i, k);
-                        g.Clip = clip;
+                        using (Region clip = g.Clip)
+                        {
+                            g.SetClip(path, CombineMode.Intersect);
+                            DrawKey(g, key, 0, amt, state != null && state.Highlight == i, k);
+                            g.Clip = clip;
+                        }
                     }
                     if (i > a)
                         using (var divider = new SolidBrush(Color.Black))
                             g.FillRectangle(divider, cell.Left - h0 * 2.5f / 60, cell.Top, h0 * 5 / 60, cell.Height);
                     try { DrawContent(g, key, item, font, hardware); }
                     catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Key draw failed: " + ex.Message); }
+                    if (state != null && state.Highlight == i)
+                        Theme.DrawRound(g, Theme.Accent, 2 * k, key, i == a || i == b ? radius : 0);
                     continue;
                 }
                 bool pressed = state != null && state.Pressed == i;
@@ -437,12 +441,10 @@ internal static class TouchBarRenderer
                 bool fkey = item.Action >= TouchBarActions.F1 && item.Action <= TouchBarActions.F12 && String.IsNullOrEmpty(item.Label);
                 if (fkey)
                     DrawKey(g, key, radius, amount, highlight, k, FKeyIdle);
-                else if (kind != TouchBarKind.Widget && !(item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label)))
+                else if (kind != TouchBarKind.Widget)
                     DrawKey(g, key, radius, amount, highlight, k);
                 try { DrawContent(g, key, item, font, hardware); }
                 catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Key draw failed: " + ex.Message); }   // one bad key must not stop the bar
-                if (pressed && item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label))
-                    Theme.FillRound(g, Color.FromArgb(70, 255, 255, 255), key, key.Height * 0.2f);
             }
             if (!hardware && state != null && state.InsertBefore >= 0 && keys.Count > 0)
             {
@@ -617,7 +619,6 @@ internal static class TouchBarRenderer
     private static readonly Bitmap AppLogo = LoadLogo();
     internal static Image Logo { get { return AppLogo; } }
     private static Bitmap LoadLogo() { return Branding.LoadLogo(); }
-    private static readonly Color LogoBackground = AppLogo == null ? Color.Black : AppLogo.GetPixel(AppLogo.Width / 10, AppLogo.Height / 2);
     private static readonly Bitmap Turtle = TurtleMask.Make(AppLogo);
 
     private static void DrawContent(Graphics g, RectangleF key, TouchBarKey item, Font font, bool hardware)
@@ -649,10 +650,8 @@ internal static class TouchBarRenderer
         }
         if (action == TouchBarActions.App && String.IsNullOrEmpty(item.Label) && AppLogo != null)
         {
-            // The whole key takes the logo's own background, with the turtle filling its height.
-            Theme.FillRound(g, LogoBackground, key, Math.Min(key.Height * 0.16f, 8));
-            // As big as fits, keeping a 2 px gap from the key edge.
-            float pad = 2, boxW = key.Width - 2 * pad, boxH = key.Height - 2 * pad;
+            // A normal key with the white turtle, so it matches the rest of the bar.
+            float pad = key.Height * 0.12f, boxW = key.Width - 2 * pad, boxH = key.Height - 2 * pad;
             float scale = Math.Min(boxW / Turtle.Width, boxH / Turtle.Height);
             float tw = Turtle.Width * scale, th = Turtle.Height * scale;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;

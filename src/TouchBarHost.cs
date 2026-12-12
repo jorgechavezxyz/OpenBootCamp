@@ -32,7 +32,12 @@ internal sealed class TouchBarHost : IDisposable
     private int expanded = -1;          // slider key currently opened (Control Strip style)
     private readonly Stopwatch openClock = Stopwatch.StartNew();
     private bool panelMoving;            // slider panel opening or closing (set by the render thread)
-    private const double OpenMs = 160, CloseMs = 130, PressMs = 60, ReleaseMs = 180;   // animation lengths
+    // Animation lengths, after macOS: a key lights the instant it is touched and fades out quickly
+    // when released; the Control Strip slider opens and closes with a soft ease-in-out.
+    // Smooth start and stop (cubic), like Core Animation's default ease-in-ease-out curve.
+    private static float EaseInOut(double t) { t = Math.Max(0, Math.Min(1, t)); return (float)(t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2); }
+
+    private const double OpenMs = 250, CloseMs = 200, PressMs = 0, ReleaseMs = 150;
     private const int CollapseDelay = 4000;
     private readonly Timer collapseTimer;
     private static readonly Rectangle Bar = new Rectangle(0, 0, TouchBarDisplay.Width, TouchBarDisplay.Height);
@@ -389,7 +394,7 @@ internal sealed class TouchBarHost : IDisposable
                     state.SliderAction = sliderAction;
                     state.SliderLevel = sliderLevel;
                     double t = Math.Min(1, openClock.Elapsed.TotalMilliseconds / OpenMs);
-                    state.Open = expanded >= 0 ? (float)(1 - Math.Pow(1 - t, 3)) : 1;   // ease-out
+                    state.Open = expanded >= 0 ? EaseInOut(t) : 1;
                     animating = expanded >= 0 && t < 1;
                     // Closing: the panel shrinks back into its key.
                     if (expanded < 0 && lastExpanded >= 0 && lastExpanded < keys.Count) { closing = lastExpanded; closeClock.Restart(); }
@@ -399,7 +404,7 @@ internal sealed class TouchBarHost : IDisposable
                     {
                         double c = Math.Min(1, closeClock.Elapsed.TotalMilliseconds / CloseMs);
                         if (c >= 1) closing = -1;
-                        else { state.Expanded = closing; state.Open = (float)Math.Pow(1 - c, 3); animating = true; }
+                        else { state.Expanded = closing; state.Open = 1 - EaseInOut(c); animating = true; }
                     }
                     // Press: quick fade in; release: slower fade out.
                     if (pressed != lastPressed)
@@ -410,7 +415,7 @@ internal sealed class TouchBarHost : IDisposable
                     }
                     if (pressed >= 0)
                     {
-                        double p = Math.Min(1, pressClock.Elapsed.TotalMilliseconds / PressMs);
+                        double p = PressMs <= 0 ? 1 : Math.Min(1, pressClock.Elapsed.TotalMilliseconds / PressMs);
                         state.PressAmount = (float)(1 - Math.Pow(1 - p, 2));
                         if (p < 1) animating = true;
                     }
@@ -418,7 +423,7 @@ internal sealed class TouchBarHost : IDisposable
                     {
                         double r = Math.Min(1, releaseClock.Elapsed.TotalMilliseconds / ReleaseMs);
                         if (r >= 1) released = -1;
-                        else { state.Released = released; state.ReleaseAmount = (float)Math.Pow(1 - r, 2); animating = true; }
+                        else { state.Released = released; state.ReleaseAmount = (float)(1 - EaseInOut(r)); animating = true; }
                     }
                     state.FnLayer = previewKeys == null && (fnHeld || fnLatched);
                     panelMoving = closing >= 0 || (expanded >= 0 && t < 1);
