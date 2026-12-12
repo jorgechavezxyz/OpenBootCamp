@@ -32,7 +32,7 @@ internal static class PowerPresets
     internal static readonly string[] Names = { "Quiet", "Balanced", "Turbo" };
     // Per model (MacModels): a 13-inch MacBook Pro gets 12/20, 28/40, 45/64 W; a 16-inch 25/45, 45/90, 65/107 W...
     internal static int[][] Limits { get { return MacModels.Power.Presets; } }
-    internal const int MinWatts = 5;
+    internal static int MinWatts { get { return MacModels.Power.MinPl1; } }
     internal static int MaxWatts { get { return MacModels.Power.MaxPl2; } }
     internal static int MaxSustained { get { return MacModels.Power.MaxPl1; } }
 
@@ -307,7 +307,13 @@ internal sealed class PowerLimitsService : IDisposable
         {
             string[] p = File.ReadAllText(SettingsPath).Split(new[] { ' ', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             if (p.Length >= 2) { wanted1 = Parse(p[0]); wanted2 = Parse(p[1]); }
-            if (!ValidLimits(wanted1, wanted2)) wanted1 = wanted2 = 0;
+            if (Double.IsNaN(wanted1) || Double.IsNaN(wanted2) || wanted1 <= 0) wanted1 = wanted2 = 0;
+            else if (!ValidLimits(wanted1, wanted2))
+            {
+                // Saved by an older version with other ranges: keep it, pulled into this Mac's range.
+                wanted1 = Math.Max(PowerPresets.MinWatts, Math.Min(PowerPresets.MaxSustained, wanted1));
+                wanted2 = Math.Max(wanted1, Math.Min(PowerPresets.MaxWatts, wanted2));
+            }
         }
         catch (Exception) { }
     }

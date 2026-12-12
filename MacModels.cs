@@ -43,7 +43,8 @@ internal sealed class PowerProfile
     internal string Name;
     internal int Tdp;
     internal int[][] Presets;
-    internal int MaxPl1, MaxPl2;
+    internal int MinPl1, MaxPl1, MaxPl2;
+    internal string RangeSource;       // where the slider range comes from
 }
 
 internal static class MacModels
@@ -190,6 +191,27 @@ internal static class MacModels
                 MaxPl1 = w(top * 1.6),
                 MaxPl2 = w(Math.Max(burst * 1.3, t * 2.2))
             };
+            // Custom sliders: from what Apple's own tuning measurably does on this model (its burst is
+            // the highest power Apple lets the CPU draw), else from Intel's rating (cTDP-down to PL2).
+            if (m.Burst > 0)
+            {
+                p.MinPl1 = w(Math.Min(t, sustained) * 0.5);
+                p.MaxPl1 = w(m.Burst);
+                p.MaxPl2 = w(m.Burst * 1.2);
+                p.RangeSource = "Apple's measured limits on this model (" + m.Sustained + " W sustained, " + m.Burst + " W burst)";
+            }
+            else
+            {
+                p.MinPl1 = w(t * 0.5);
+                p.MaxPl1 = w(t * 1.6);
+                p.MaxPl2 = w(t * 2.2);
+                p.RangeSource = "Intel's rating for this CPU (" + w(t) + " W)";
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                p.Presets[i][0] = Math.Max(p.MinPl1, Math.Min(p.MaxPl1, p.Presets[i][0]));
+                p.Presets[i][1] = Math.Max(p.Presets[i][0], Math.Min(p.MaxPl2, p.Presets[i][1]));
+            }
             p.Presets[2][1] = Math.Max(p.Presets[2][1], p.Presets[2][0]);
             p.MaxPl2 = Math.Max(p.MaxPl2, p.MaxPl1);
             return p;

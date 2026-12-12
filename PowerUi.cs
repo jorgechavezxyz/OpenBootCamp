@@ -57,6 +57,7 @@ internal sealed partial class ControlPanel
         {
             MacModels.FirmwareTdp = read.RatedTdp;   // unlisted Macs scale their presets from the CPU's rated power
             cpuSlider.Maximum = PowerPresets.MaxSustained;
+            cpuSlider.Minimum = PowerPresets.MinWatts;
         }
         if (!IsDisposed) UpdatePowerUi();
     }
@@ -174,7 +175,7 @@ internal sealed partial class ControlPanel
 
     private void ShowPowerCustom()
     {
-        using (Form dialog = Theme.NewWindow("Custom power", 380, 330))
+        using (Form dialog = Theme.NewWindow("Custom power", 380, 360))
         {
             const int M = 20, Wd = 340;
             int y = 16;
@@ -192,13 +193,13 @@ internal sealed partial class ControlPanel
                 return Tuple.Create(s, v);
             };
             int cur1 = TdpReady ? (int)Math.Round(tdp.Pl1) : PowerPresets.Limits[1][0], cur2 = TdpReady ? (int)Math.Round(tdp.Pl2) : PowerPresets.Limits[1][1];
-            var sustained = row("Sustained (PL1)", PowerPresets.MinWatts, PowerPresets.MaxSustained, Math.Min(PowerPresets.MaxSustained, cur1)).Item1;
-            var burst = row("Burst (PL2)", PowerPresets.MinWatts, PowerPresets.MaxWatts, Math.Min(PowerPresets.MaxWatts, cur2)).Item1;
+            var sustained = row("Sustained (PL1)", PowerPresets.MinWatts, PowerPresets.MaxSustained, Math.Max(PowerPresets.MinWatts, Math.Min(PowerPresets.MaxSustained, cur1))).Item1;
+            var burst = row("Burst (PL2)", PowerPresets.MinWatts, PowerPresets.MaxWatts, Math.Max(PowerPresets.MinWatts, Math.Min(PowerPresets.MaxWatts, cur2))).Item1;
             sustained.ValueChanged += delegate { if (burst.Value < sustained.Value) burst.Value = sustained.Value; };
             burst.ValueChanged += delegate { if (burst.Value < sustained.Value) sustained.Value = burst.Value; };
-            Place(dialog, new Caption("The CPU runs up to Burst for a short time, then holds Sustained. "
-                + "Heat still limits it; fans follow the CPU temperature.", 9f, Theme.Muted), M, y, Wd, 44);
-            y += 54;
+            Place(dialog, new Caption("Range: " + MacModels.Power.RangeSource + ". " + "The CPU runs up to Burst for a short time, then holds Sustained. "
+                + "Heat still limits it; fans follow the CPU temperature.", 9f, Theme.Muted), M, y, Wd, 74);
+            y += 84;
             var reset = Place(dialog, new FlatButton("", "Apple default"), M, y, (Wd - 8) / 2, 38);
             var apply = Place(dialog, new FlatButton("", "Apply", true), M + (Wd + 8) / 2, y, (Wd - 8) / 2, 38);
             sustained.Enabled = burst.Enabled = apply.Enabled = reset.Enabled = TdpReady && !preview;
