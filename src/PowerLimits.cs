@@ -400,6 +400,7 @@ internal sealed class PowerLimitsService : IDisposable
         if (driver != null) { driver.Dispose(); driver = null; }
         if (mchbar != null) { mchbar.Dispose(); mchbar = null; }
         mchbarFailed = false;
+        firmwarePl1 = firmwarePl2 = -1;   // no stale reading while the driver is closed
     }
 
     public void Dispose()
