@@ -290,9 +290,8 @@ internal static class ThrottleStopAddon
         try
         {
             string verb = args.Length > 1 ? args[1] : "";
-            // "run": at sign-in and after setup upgrades openbootcamp. The task is recreated each time,
-            // which also repairs tasks made by 0.4.4 (those did not start on battery).
-            if (verb == "run") { if (Installed) CreateTask(); Start(); return 0; }
+            // "run": after setup upgrades openbootcamp (the service also starts it on its own).
+            if (verb == "run") { DeleteOldTask(); Start(); return 0; }
             if (verb == "install" && args.Length > 2) { Install(args[2]); return 0; }
             if (verb == "apply" && args.Length > 2) { Apply(args[2] == "1"); return 0; }
             if (verb == "remove")
@@ -320,7 +319,7 @@ internal static class ThrottleStopAddon
         Directory.CreateDirectory(Folder);
         File.WriteAllBytes(ExePath, exe);
         WriteIni();
-        CreateTask();
+        DeleteOldTask();
         Start();
     }
 
@@ -350,7 +349,7 @@ internal static class ThrottleStopAddon
             catch (Exception ex) { TouchBarLog.Write("ThrottleStop add-on: could not turn BD PROCHOT back on: " + ex.Message); }
         }
         Stop();
-        Schtasks("/delete /tn \"" + TaskName + "\" /f", true);
+        DeleteOldTask();
         try { Registry.LocalMachine.DeleteSubKeyTree(KeyPath, false); } catch (Exception) { }
         if (Directory.Exists(Folder)) Directory.Delete(Folder, true);
     }
@@ -368,7 +367,7 @@ internal static class ThrottleStopAddon
     {
         if (!Installed) return;
         bool other;
-        if (Running(out other)) { TouchBarLog.Write("ThrottleStop add-on: already running."); return; }
+        if (Running(out other)) return;
         if (Identify(ExePath) != "exe") throw new InvalidOperationException("The ThrottleStop copy in openbootcamp's folder was changed. Remove the add-on and set it up again.");
         WriteIni();
         IntPtr desktop = CreateDesktop(DesktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000 /* GENERIC_ALL */, IntPtr.Zero);
@@ -377,14 +376,14 @@ internal static class ThrottleStopAddon
         {
             var si = new STARTUPINFO { cb = Marshal.SizeOf(typeof(STARTUPINFO)), lpDesktop = @"WinSta0\" + DesktopName };
             PROCESS_INFORMATION pi;
-            // Task Scheduler runs the sign-in task in a job and ends its processes when the task's own
-            // program exits: start ThrottleStop outside that job (outside a job the flag is ignored).
+            // Start ThrottleStop outside any job its starter runs in (setup, Task Scheduler), so it isn't
+            // ended when that program exits. Outside a job the flag is ignored.
             const uint BreakawayFromJob = 0x01000000;
             if (!CreateProcess(ExePath, null, IntPtr.Zero, IntPtr.Zero, false, BreakawayFromJob, IntPtr.Zero, Folder, ref si, out pi)
                 && !CreateProcess(ExePath, null, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, Folder, ref si, out pi))   // a job that forbids breakaway
                 throw new InvalidOperationException("Could not start ThrottleStop (" + Marshal.GetLastWin32Error() + ").");
-            // The desktop lives as long as ThrottleStop uses it; wait until it has, then drop our handle.
             TouchBarLog.Write("ThrottleStop add-on: started ThrottleStop (pid " + pi.dwProcessId + ").");
+            // The desktop lives as long as ThrottleStop uses it; wait until it has, then drop our handle.
             WaitForInputIdle(pi.hProcess, 15000);
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
@@ -402,6 +401,7 @@ internal static class ThrottleStopAddon
     }
 
     private const string DesktopName = "openbootcamp.ThrottleStop";
+
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct STARTUPINFO
@@ -424,24 +424,64 @@ internal static class ThrottleStopAddon
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
 
-    // schtasks' own defaults would not start the task on battery and would stop it when the Mac is
-    // unplugged, so the task is created from a full definition: any power source, no time limit.
-    private static void CreateTask()
+    private static readonly object gate = new object();
+
+    // Called by openbootcamp's background service (SYSTEM, from boot): starts ThrottleStop if it
+    // isn't running (at boot and every few minutes, so a crash is recovered), or restarts it after
+    // sleep so BD PROCHOT is applied again. Does nothing when the add-on isn't set up.
+    internal static void Keep(bool restart)
     {
-        string xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
-            + "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
-            + "<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>"
-            + "<Principals><Principal id=\"Author\"><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>"
-            + "<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"
-            + "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"
-            + "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Enabled>true</Enabled></Settings>"
-            + "<Actions Context=\"Author\"><Exec><Command>" + System.Security.SecurityElement.Escape(Application.ExecutablePath) + "</Command>"
-            + "<Arguments>--throttlestop run</Arguments></Exec></Actions></Task>";
-        string file = Path.Combine(Folder, "task.xml");
-        File.WriteAllText(file, xml, Encoding.Unicode);
-        try { Schtasks("/create /tn \"" + TaskName + "\" /xml \"" + file + "\" /f"); }
-        finally { File.Delete(file); }
+        if (!Installed) return;
+        lock (gate)
+        {
+            try
+            {
+                if (restart) Stop();
+                bool other;
+                if (Process.GetCurrentProcess().SessionId != 0) Start();
+                // ThrottleStop won't run as SYSTEM in session 0: start it in the signed-in user's
+                // session with that user's administrator token, the same way the app does.
+                else if (!Running(out other)) StartInUserSession();
+            }
+            catch (Exception ex) { TouchBarLog.Write("ThrottleStop add-on: " + ex.Message); }
+        }
     }
+
+    private static void StartInUserSession()
+    {
+        uint session = WTSGetActiveConsoleSessionId();
+        IntPtr user, token = IntPtr.Zero;
+        if (session == 0xFFFFFFFF || !WTSQueryUserToken(session, out user)) return;   // nobody signed in yet
+        try
+        {
+            // The elevated half of an administrator's token; a standard user can't run ThrottleStop.
+            var linked = new byte[IntPtr.Size];
+            int size;
+            if (!GetTokenInformation(user, 19 /* TokenLinkedToken */, linked, linked.Length, out size)) return;
+            token = IntPtr.Size == 8 ? (IntPtr)BitConverter.ToInt64(linked, 0) : (IntPtr)BitConverter.ToInt32(linked, 0);
+            var si = new STARTUPINFO { cb = Marshal.SizeOf(typeof(STARTUPINFO)), lpDesktop = @"WinSta0\Default" };
+            PROCESS_INFORMATION pi;
+            string command = "\"" + Application.ExecutablePath + "\" --throttlestop run --quiet";
+            if (!CreateProcessAsUser(token, null, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000000 /* CREATE_NO_WINDOW */, IntPtr.Zero, Folder, ref si, out pi))
+                throw new InvalidOperationException("Could not start the add-on in the user's session (" + Marshal.GetLastWin32Error() + ").");
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        finally
+        {
+            if (token != IntPtr.Zero) CloseHandle(token);
+            CloseHandle(user);
+        }
+    }
+    [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", SetLastError = true)] private static extern bool WTSQueryUserToken(uint session, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(IntPtr token, int infoClass, byte[] info, int length, out int returned);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcessAsUser(IntPtr token, string app, string commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inherit,
+        uint flags, IntPtr environment, string directory, ref STARTUPINFO startup, out PROCESS_INFORMATION info);
+
+    // 0.4.4 started ThrottleStop from a sign-in task; the service does it now.
+    private static void DeleteOldTask() { Schtasks("/delete /tn \"" + TaskName + "\" /f", true); }
 
     private static void Schtasks(string arguments, bool ignoreFailure = false)
     {

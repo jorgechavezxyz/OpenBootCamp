@@ -70,6 +70,19 @@ internal sealed class WifiRecovery : IDisposable
         };
         watcher.Enabled = true;
         TouchBarLog.Write("Wi-Fi recovery watching " + service + ".");
+        // A failure from before the service started (or restarted) would otherwise go unnoticed.
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            CheckDevice();
+            // The driver failed after Wi-Fi last connected, and it still isn't connected: that failure
+            // was missed (service not running, or dropped), so restart the adapter now.
+            try
+            {
+                if (!Connected() && !LastFailureBefore(LastConnected()))
+                    Recover("a failure since Wi-Fi last connected left it disconnected");
+            }
+            catch (Exception ex) { TouchBarLog.Write("Wi-Fi check: " + ex.Message); }
+        });
     }
 
     // Called after resume too: a Wi-Fi device left in an error state is restarted.
@@ -99,9 +112,23 @@ internal sealed class WifiRecovery : IDisposable
         try
         {
             DateTime now = DateTime.UtcNow;
-            if (now - last < TimeSpan.FromSeconds(90)) return;           // one failure often logs several events
+            // One failure often logs several events, so events right after a restart are not acted on
+            // at once. But the adapter can really fail again that soon: look once more when the quiet
+            // period ends (a new failure then gets its own restart).
+            TimeSpan quiet = TimeSpan.FromSeconds(90) - (now - last);
+            if (quiet > TimeSpan.Zero)
+            {
+                Recheck(quiet, "failed again shortly after a restart: " + reason);
+                return;
+            }
             if (now - windowStart > TimeSpan.FromHours(1)) { windowStart = now; recentCount = 0; }
-            if (recentCount >= 4) { TouchBarLog.Write("Wi-Fi recovery paused: 4 restarts in the last hour."); return; }
+            if (recentCount >= 4)
+            {
+                // Don't loop, but don't give up for good either: look again when the hour is over.
+                TouchBarLog.Write("Wi-Fi recovery paused: 4 restarts in the last hour.");
+                Recheck(windowStart.AddHours(1) - now, "still failing after a pause: " + reason);
+                return;
+            }
             recentCount++;
             TouchBarLog.Write("Wi-Fi failure, restarting the adapter: " + reason);
             Publish("busy", "Restarting the Wi-Fi adapter. This can take a minute or two.");
@@ -123,17 +150,52 @@ internal sealed class WifiRecovery : IDisposable
                     Thread.Sleep(1000);
                     ok = AdapterWorking();
                 }
-                detail = ok ? "Wi-Fi was restarted and is working again." : "Wi-Fi was restarted but hasn't come back yet.";
+                // After repeated failures Windows stops trying to connect on its own: ask it to rejoin
+                // the network it was last connected to.
+                if (ok && !stopping && !WaitConnected(10)) Reconnect();
+                detail = !ok ? "Wi-Fi was restarted but hasn't come back yet."
+                    : Connected() ? "Wi-Fi was restarted and is connected again."
+                    : "Wi-Fi was restarted and is on, but not connected to a network yet.";
             }
             catch (Exception ex) { detail = "Restarting Wi-Fi failed: " + ex.Message; }
             last = DateTime.UtcNow;
             TouchBarLog.Write("Wi-Fi recovery: " + detail);
             Publish(ok ? "ok" : "fail", detail);
+            // Not back yet: try once more after the quiet period instead of leaving it broken.
+            if (!ok) Recheck(TimeSpan.FromSeconds(95), "did not come back after a restart");
         }
         finally { Monitor.Exit(gate); }
     }
 
     private volatile bool stopping;
+    private int recheckQueued;
+
+    // Looks at the adapter again after a delay and restarts it if it still isn't working.
+    private void Recheck(TimeSpan delay, string reason)
+    {
+        if (Interlocked.Exchange(ref recheckQueued, 1) != 0) return;
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            Thread.Sleep(delay + TimeSpan.FromSeconds(2));
+            Interlocked.Exchange(ref recheckQueued, 0);
+            if (!stopping && !AdapterWorkingSafe()) Recover(reason);
+        });
+    }
+
+    private bool AdapterWorkingSafe()
+    {
+        try { return AdapterWorking() && LastFailureBefore(last); } catch (Exception) { return false; }
+    }
+
+    // True if the driver has not reported "not functioning" since the given time.
+    private bool LastFailureBefore(DateTime utc)
+    {
+        string query = "*[System[Provider[@Name='" + service + "'] and (Level=1 or EventID=5002) and TimeCreated[@SystemTime>='"
+            + utc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") + "']]]";
+        using (var reader = new EventLogReader(new EventLogQuery("System", PathType.LogName, query)))
+        using (EventRecord r = reader.ReadEvent())
+            return r == null;
+    }
 
     // Result file + event the app waits on to show its notification.
     private void Publish(string state, string detail)
@@ -152,6 +214,72 @@ internal sealed class WifiRecovery : IDisposable
         using (var q = new ManagementObjectSearcher("SELECT * FROM Win32_NetworkAdapter WHERE PNPDeviceID = '" + pnpId.Replace("\\", "\\\\").Replace("'", "") + "'"))
             foreach (ManagementObject a in q.Get()) return a;
         return null;
+    }
+
+    private bool WaitConnected(int seconds)
+    {
+        for (int i = 0; i < seconds && !stopping; i++)
+        {
+            if (Connected()) return true;
+            Thread.Sleep(1000);
+        }
+        return Connected();
+    }
+
+    private void Reconnect()
+    {
+        string profile = LastProfile();
+        if (profile == null || profile.IndexOf('"') >= 0) return;
+        TouchBarLog.Write("Wi-Fi recovery: asking Windows to reconnect to " + profile + ".");
+        try
+        {
+            var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netsh.exe"), "wlan connect name=\"" + profile + "\"")
+            { UseShellExecute = false, CreateNoWindow = true };
+            using (var p = System.Diagnostics.Process.Start(info)) p.WaitForExit(15000);
+        }
+        catch (Exception ex) { TouchBarLog.Write("Wi-Fi reconnect: " + ex.Message); return; }
+        WaitConnected(20);
+    }
+
+    // The Wi-Fi profile of the last successful connection (WLAN AutoConfig event 8001).
+    private static string LastProfile()
+    {
+        try
+        {
+            var q = new EventLogQuery("Microsoft-Windows-WLAN-AutoConfig/Operational", PathType.LogName, "*[System[EventID=8001]]") { ReverseDirection = true };
+            using (var reader = new EventLogReader(q))
+            using (EventRecord r = reader.ReadEvent())
+            {
+                if (r == null) return null;
+                var x = new System.Xml.XmlDocument();
+                x.LoadXml(r.ToXml());
+                foreach (System.Xml.XmlNode n in x.GetElementsByTagName("Data"))
+                    if (n.Attributes != null && n.Attributes["Name"] != null && n.Attributes["Name"].Value == "ProfileName")
+                        return n.InnerText.Length > 0 ? n.InnerText : null;
+            }
+        }
+        catch (Exception) { }
+        return null;
+    }
+
+    // When Wi-Fi last connected (WLAN AutoConfig event 8001), or 7 days ago if the log has none.
+    private static DateTime LastConnected()
+    {
+        try
+        {
+            var q = new EventLogQuery("Microsoft-Windows-WLAN-AutoConfig/Operational", PathType.LogName, "*[System[EventID=8001]]") { ReverseDirection = true };
+            using (var reader = new EventLogReader(q))
+            using (EventRecord r = reader.ReadEvent())
+                if (r != null && r.TimeCreated.HasValue) return r.TimeCreated.Value.ToUniversalTime();
+        }
+        catch (Exception) { }
+        return DateTime.UtcNow.AddDays(-7);
+    }
+
+    private bool Connected()
+    {
+        using (ManagementObject a = Adapter())
+            return a != null && a["NetConnectionStatus"] != null && Convert.ToInt32(a["NetConnectionStatus"]) == 2;
     }
 
     private bool AdapterWorking()

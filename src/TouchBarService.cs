@@ -42,7 +42,14 @@ internal sealed class TouchBarService : ServiceBase
     private Thread worker;
     private readonly ManualResetEvent stop = new ManualResetEvent(false);
 
-    internal TouchBarService() { ServiceName = Name; CanHandlePowerEvent = true; }
+    internal TouchBarService() { ServiceName = Name; CanHandlePowerEvent = true; CanHandleSessionChangeEvent = true; }
+
+    // ThrottleStop add-on: start it as soon as someone signs in.
+    protected override void OnSessionChange(SessionChangeDescription change)
+    {
+        if (change.Reason == SessionChangeReason.SessionLogon)
+            ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(5000)) ThrottleStopAddon.Keep(false); });
+    }
 
     protected override void OnStart(string[] args)
     {
@@ -78,6 +85,8 @@ internal sealed class TouchBarService : ServiceBase
                         try { p.Reapply(); } catch (Exception ex) { TouchBarLog.Write("Resume reapply: " + ex.Message); }
                     }
                 });
+            // ThrottleStop add-on: restart it so BD PROCHOT is applied again after sleep.
+            ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(3000)) ThrottleStopAddon.Keep(true); });
             WifiRecovery w = wifi;
             if (w != null) ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(15000)) w.CheckDevice(); });
         }
@@ -111,6 +120,11 @@ internal sealed class TouchBarService : ServiceBase
                         try { TouchBarInboxSetup.RepairIfReverted(); }
                         catch (Exception ex) { TouchBarLog.Write("Touch Bar driver check: " + ex.Message); }
                         finally { Interlocked.Exchange(ref repairing, 0); }
+                        // Also starts the ThrottleStop add-on at boot, and again if it ever stops.
+                        ThrottleStopAddon.Keep(false);
+                        // And catches a Wi-Fi device left in an error state that no event reported.
+                        WifiRecovery w = wifi;
+                        if (w != null) w.CheckDevice();
                     });
             }
             try

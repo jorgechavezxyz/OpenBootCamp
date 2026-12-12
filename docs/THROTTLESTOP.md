@@ -16,7 +16,7 @@ openbootcamp can't change **BD PROCHOT** by itself: the driver it uses for CPU p
    - Zip SHA-256: `7B5E1A650A845CDAB200BD6A7766D8F56AE458F633A6F2F3DF5A9EC72847098A`
 2. Save the zip to your **Desktop** (Downloads works too). You don't need to unzip, rename or run it, and don't change any ThrottleStop settings.
 3. In openbootcamp, open **Fans and Power → ThrottleStop add-on… → Set up…**. openbootcamp finds the file on your Desktop or in Downloads and asks to use it. Choose **No** to browse for it instead: you can pick the zip, or `ThrottleStop.exe` if you already unzipped it, from any folder and under any name. Then approve the administrator prompt.
-4. openbootcamp checks the file and copies `ThrottleStop.exe` into its own folder (`Program Files\openbootcamp\throttlestop`, which only administrators can change). Only that copy is ever run. It starts it hidden at every sign-in (on a private desktop: no window, no tray icon), and offers to move your download to the Recycle Bin.
+4. openbootcamp checks the file and copies `ThrottleStop.exe` into its own folder (`Program Files\openbootcamp\throttlestop`, which only administrators can change). Only that copy is ever run. ThrottleStop then runs hidden (on a private desktop: no window, no tray icon), and offers to move your download to the Recycle Bin.
 5. Tick **Turn off BD PROCHOT** and choose **Apply**.
 
 ## Good to know
@@ -26,7 +26,7 @@ openbootcamp can't change **BD PROCHOT** by itself: the driver it uses for CPU p
 - Close any other copy of ThrottleStop: two copies would fight over the same settings.
 - Windows can block ThrottleStop's driver when **Memory integrity** (Core isolation) is on. The add-on then shows "isn't running".
 - **Remove** (or uninstalling openbootcamp) turns BD PROCHOT back on first, then stops ThrottleStop and deletes the copy, its settings and the sign-in task. No restart needed.
-- ThrottleStop starts at every sign-in, on battery or plugged in, and keeps running when you unplug.
+- openbootcamp's background service starts ThrottleStop when you sign in, restarts it after sleep so BD PROCHOT is applied again, and brings it back within 5 minutes if it ever stops. Before anyone signs in, BD PROCHOT stays at its default (on).
 - If the add-on shows "isn't running", choose **Apply** to start it again.
 - Updating openbootcamp keeps the add-on and restarts it.
 - Setup and Remove log to `%TEMP%\T2Control-TouchBar.log`, which the diagnostic report includes.
