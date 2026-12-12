@@ -284,19 +284,38 @@ internal sealed class TouchBarLayout
 
     // ───────────── Geometry ─────────────
 
-    // Cells for each key across the strip, proportional to the key widths.
+    // A leading esc key keeps one fixed width (as on macOS), so it does not jump when the
+    // Fn layer, with more keys, replaces the normal one. The other keys share the rest.
+    internal const double EscShare = 0.085;
+
+    // Left edges of each key and the right edge of the last, from 0 to 1.
+    internal static double[] Edges(IList<TouchBarKey> keys)
+    {
+        var edges = new double[keys.Count + 1];
+        if (keys.Count == 0) return edges;
+        int first = 0;
+        double start = 0;
+        if (keys.Count > 1 && keys[0].Action == TouchBarActions.Esc) { start = EscShare; first = 1; edges[1] = start; }
+        double total = 0;
+        for (int i = first; i < keys.Count; i++) total += keys[i].Width;
+        double x = start;
+        for (int i = first; i < keys.Count; i++)
+        {
+            edges[i] = x;
+            x += total > 0 ? (1 - start) * keys[i].Width / total : 0;
+        }
+        edges[keys.Count] = 1;
+        return edges;
+    }
+
     internal static RectangleF[] Cells(RectangleF strip, IList<TouchBarKey> keys)
     {
         var cells = new RectangleF[keys.Count];
-        float total = 0;
-        foreach (TouchBarKey key in keys) total += key.Width;
-        if (total <= 0) return cells;
-        float x = strip.Left;
+        double[] e = Edges(keys);
         for (int i = 0; i < keys.Count; i++)
         {
-            float w = strip.Width * keys[i].Width / total;
-            cells[i] = new RectangleF(x, strip.Top, w, strip.Height);
-            x += w;
+            float l = strip.Left + (float)(strip.Width * e[i]), r = strip.Left + (float)(strip.Width * e[i + 1]);
+            cells[i] = new RectangleF(l, strip.Top, r - l, strip.Height);
         }
         return cells;
     }
@@ -306,25 +325,18 @@ internal sealed class TouchBarLayout
     {
         if (keys == null || keys.Count == 0 || Double.IsNaN(position) || position < 0 || position > 1)
             return -1;
-        double total = 0;
-        foreach (TouchBarKey key in keys) total += key.Width;
-        double x = 0;
+        double[] e = Edges(keys);
         for (int i = 0; i < keys.Count; i++)
-        {
-            x += keys[i].Width / total;
-            if (position < x) return i;
-        }
+            if (position < e[i + 1]) return i;
         return keys.Count - 1;
     }
 
     // Position (0..1) of a key's left and right edges.
     internal static void Span(IList<TouchBarKey> keys, int index, out double left, out double right)
     {
-        double total = 0, x = 0;
-        foreach (TouchBarKey key in keys) total += key.Width;
-        for (int i = 0; i < index; i++) x += keys[i].Width;
-        left = x / total;
-        right = (x + keys[index].Width) / total;
+        double[] e = Edges(keys);
+        left = e[index];
+        right = e[index + 1];
     }
 }
 
@@ -611,12 +623,12 @@ internal static class TouchBarRenderer
         // F1-F12 and esc: one short word, drawn as large as the key height allows.
         if (!both && String.IsNullOrEmpty(item.Label) && (action == TouchBarActions.Esc || (action >= TouchBarActions.F1 && action <= TouchBarActions.F12)))
         {
-            float px = key.Height * (hardware ? 0.8f : 0.62f);
-            using (var big = new Font(font.FontFamily, px, font.Style, GraphicsUnit.Pixel))
+            float px = key.Height * 0.46f;   // one size for esc and every F key, like macOS
+            using (var big = new Font("Segoe UI", px, FontStyle.Regular, GraphicsUnit.Pixel))
             {
-                while (px > font.Size && TextRenderer.MeasureText(g, text, big, Size.Empty, TextFormatFlags.NoPadding).Width > key.Width - key.Height * 0.4f)
+                while (px > 8 && TextRenderer.MeasureText(g, text, big, Size.Empty, TextFormatFlags.NoPadding).Width > key.Width - key.Height * 0.4f)
                     px -= 1;
-                using (var fit = new Font(font.FontFamily, px, font.Style, GraphicsUnit.Pixel))
+                using (var fit = new Font("Segoe UI", px, FontStyle.Regular, GraphicsUnit.Pixel))
                     TextRenderer.DrawText(g, text, fit, Rectangle.Round(key), Color.White,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
             }
