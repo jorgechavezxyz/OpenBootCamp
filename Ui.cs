@@ -34,6 +34,20 @@ internal static class Theme
         catch (EntryPointNotFoundException) { }
     }
 
+    // Shared fonts: controls keep their Font for life and never dispose it, so creating one per
+    // control leaked a GDI font handle each time a dialog opened.
+    private static readonly System.Collections.Generic.Dictionary<string, Font> fonts = new System.Collections.Generic.Dictionary<string, Font>();
+    internal static Font F(string family, float size)
+    {
+        string key = family + "|" + size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        lock (fonts)
+        {
+            Font font;
+            if (!fonts.TryGetValue(key, out font)) fonts[key] = font = new Font(family, size);
+            return font;
+        }
+    }
+
     internal static float Scale
     {
         get
@@ -159,7 +173,7 @@ internal static class Theme
         {
             Text = title, ClientSize = new Size(width, height), FormBorderStyle = FormBorderStyle.FixedSingle,
             MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, BackColor = Window,
-            ForeColor = Text, Font = new Font("Segoe UI", 10), AutoScaleMode = AutoScaleMode.None,
+            ForeColor = Text, Font = Theme.F("Segoe UI", 10), AutoScaleMode = AutoScaleMode.None,
             ShowInTaskbar = false
         };
         DarkTitle(form);
@@ -217,7 +231,7 @@ internal sealed class Header : UiControl
         Glyph = glyph;
         Text = title;
         Cursor = Cursors.Default;
-        Font = new Font("Segoe UI Semibold", 12.5f);
+        Font = Theme.F("Segoe UI Semibold", 12.5f);
         Height = 30;
     }
 
@@ -257,7 +271,7 @@ internal sealed class Tile : UiControl
     {
         Glyph = glyph;
         Text = caption;
-        Font = new Font("Segoe UI", 10.5f);
+        Font = Theme.F("Segoe UI", 10.5f);
         AccessibleRole = AccessibleRole.RadioButton;
         AccessibleName = caption;
     }
@@ -307,7 +321,7 @@ internal sealed class FlatButton : UiControl
         Glyph = glyph;
         Text = text;
         Primary = primary;
-        Font = new Font("Segoe UI", 10.5f);
+        Font = Theme.F("Segoe UI", 10.5f);
         Height = 40;
         TabStop = true;
         AccessibleRole = AccessibleRole.PushButton;
@@ -469,7 +483,7 @@ internal sealed class Check : UiControl
     internal Check(string text)
     {
         Text = text;
-        Font = new Font("Segoe UI", 10.5f);
+        Font = Theme.F("Segoe UI", 10.5f);
         Height = 30;
         TabStop = true;
         AccessibleRole = AccessibleRole.CheckButton;
@@ -537,7 +551,7 @@ internal sealed class Segmented : UiControl
     internal Segmented(params string[] options)
     {
         this.options = options;
-        Font = new Font("Segoe UI", 10.5f);
+        Font = Theme.F("Segoe UI", 10.5f);
         Height = 38;
         TabStop = true;
     }
@@ -597,7 +611,7 @@ internal sealed class Caption : Label
         AutoSize = false;
         BackColor = Color.Transparent;
         ForeColor = color ?? Theme.Text;
-        Font = new Font(bold ? "Segoe UI Semibold" : "Segoe UI", size);
+        Font = Theme.F(bold ? "Segoe UI Semibold" : "Segoe UI", size);
         TextAlign = ContentAlignment.MiddleLeft;
         UseMnemonic = false;
         AutoEllipsis = true;
@@ -612,7 +626,7 @@ internal static class Dark
         var combo = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat,
-            BackColor = Theme.Tile, ForeColor = Theme.Text, Font = new Font("Segoe UI", 10.5f),
+            BackColor = Theme.Tile, ForeColor = Theme.Text, Font = Theme.F("Segoe UI", 10.5f),
             DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = Theme.Si(26)
         };
         combo.Items.AddRange(items);

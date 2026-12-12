@@ -66,6 +66,25 @@ internal sealed partial class ControlPanel : Form
         return new[] { 20, 25, 35, 50, 65, 80, 90, 100 };
     }
 
+    // The user and SYSTEM get full access, with a medium integrity label, so a normal launch can still
+    // reach these objects when an elevated ('Run as admin') copy created them.
+    private static string SharedSddl()
+    {
+        string user = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+        return "D:(A;;GA;;;" + user + ")(A;;GA;;;SY)S:(ML;;NW;;;ME)";
+    }
+
+    private static System.Threading.EventWaitHandle SharedEvent(string name)
+    {
+        bool created;
+        var security = new System.Security.AccessControl.EventWaitHandleSecurity();
+        try { security.SetSecurityDescriptorSddlForm(SharedSddl()); }
+        catch (Exception) { return new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, name); }
+        try { return new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, name, out created, security); }
+        catch (UnauthorizedAccessException) { throw; }
+        catch (Exception) { return new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, name); }
+    }
+
     private const string InstanceName = @"Local\openbootcamp.ui";
     private const string ShowEventName = @"Local\openbootcamp.show";
     private System.Threading.EventWaitHandle showEvent;
@@ -86,12 +105,12 @@ internal sealed partial class ControlPanel : Form
         if (preview) return;
         try
         {
-            showEvent = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, ShowEventName);
+            showEvent = SharedEvent(ShowEventName);
             showWait = System.Threading.ThreadPool.RegisterWaitForSingleObject(showEvent, delegate
             {
                 try { BeginInvoke((Action)OpenFromTray); } catch (InvalidOperationException) { }
             }, null, -1, false);
-            toggleEvent = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, @"Local\openbootcamp.toggle");
+            toggleEvent = SharedEvent(@"Local\openbootcamp.toggle");
             toggleWait = System.Threading.ThreadPool.RegisterWaitForSingleObject(toggleEvent, delegate
             {
                 try { BeginInvoke((Action)ToggleWindow); } catch (InvalidOperationException) { }
@@ -125,8 +144,18 @@ internal sealed partial class ControlPanel : Form
         if (!preview)
         {
             // One openbootcamp per session: a second launch just opens the running one.
-            bool created;
-            try { instance = new System.Threading.Mutex(true, InstanceName, out created); }
+            bool created = false;
+            try
+            {
+                var security = new System.Security.AccessControl.MutexSecurity();
+                try { security.SetSecurityDescriptorSddlForm(SharedSddl()); } catch (Exception) { security = null; }
+                instance = null;
+                if (security != null)
+                    try { instance = new System.Threading.Mutex(true, InstanceName, out created, security); }
+                    catch (UnauthorizedAccessException) { throw; }
+                    catch (Exception) { instance = null; }   // label not accepted: plain mutex below
+                if (instance == null) instance = new System.Threading.Mutex(true, InstanceName, out created);
+            }
             catch (UnauthorizedAccessException)
             {
                 // Held by an elevated copy (after "Run as admin"): just ask it to show.
@@ -184,7 +213,7 @@ internal sealed partial class ControlPanel : Form
         MaximizeBox = false;
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
-        Font = new Font("Segoe UI", 10);
+        Font = Theme.F("Segoe UI", 10);
         BackColor = Theme.Window;
         ForeColor = Theme.Text;
         Theme.DarkTitle(this);
@@ -243,21 +272,21 @@ internal sealed partial class ControlPanel : Form
     private static Header SmallHeader(string glyph, string title)
     {
         var h = new Header(glyph, title) { DetailSize = 9.5f };
-        h.Font = new Font("Segoe UI Semibold", 11f);
+        h.Font = Theme.F("Segoe UI Semibold", 11f);
         return h;
     }
 
     private static Tile SmallTile(string glyph, string caption)
     {
         var t = new Tile(glyph, caption) { GlyphSize = 17 };
-        t.Font = new Font("Segoe UI", 9f);
+        t.Font = Theme.F("Segoe UI", 9f);
         return t;
     }
 
     private static FlatButton SmallButton(string glyph, string caption)
     {
         var b = new FlatButton(glyph, caption);
-        b.Font = new Font("Segoe UI", 9.5f);
+        b.Font = Theme.F("Segoe UI", 9.5f);
         return b;
     }
 
@@ -298,7 +327,7 @@ internal sealed partial class ControlPanel : Form
             modeTiles[i].Click += async delegate { await SelectPowerMode(mode); };
         }
         cy += 54 + 12;
-        cpuHeader = Place(perf, new Header("", "CPU power") { DetailSize = 8.5f, Font = new Font("Segoe UI", 9.5f) }, P, cy, IW, 22);
+        cpuHeader = Place(perf, new Header("", "CPU power") { DetailSize = 8.5f, Font = Theme.F("Segoe UI", 9.5f) }, P, cy, IW, 22);
         cy += 24;
         cpuSlider = Place(perf, new Slider { Minimum = PowerPresets.MinWatts, Maximum = 64, Value = 28, AccessibleName = "Sustained CPU power limit" }, P - 4, cy, IW - 46, 26);
         cpuValue = Place(perf, new Caption("—", 10f), P + IW - 46, cy - 2, 46, 30);
@@ -306,7 +335,7 @@ internal sealed partial class ControlPanel : Form
         cpuSlider.ValueChanged += delegate { cpuValue.Text = cpuSlider.Value + " W"; };
         cpuSlider.Committed += async delegate { await ApplyCpuSlider(); };
         cy += 32;
-        boostCheck = Place(perf, new Check("Turbo Boost") { Font = new Font("Segoe UI", 9.5f) }, P, cy, IW, 26);
+        boostCheck = Place(perf, new Check("Turbo Boost") { Font = Theme.F("Segoe UI", 9.5f) }, P, cy, IW, 26);
         boostCheck.CheckedChanged += delegate { BoostToggled(); };
         cy += 26;
         y = EndCard(perf, cy);
@@ -621,21 +650,21 @@ internal sealed partial class ControlPanel : Form
             coolingReady = true;
             coolingNeedsAdmin = false;
             lastCoolingReading = reading;
-            fanStatus.Text = "Last reading at " + DateTime.Now.ToString("T") + ".";
+            if (!IsDisposed) fanStatus.Text = "Last reading at " + DateTime.Now.ToString("T") + ".";
         }
         catch (Win32Exception ex)
         {
             coolingReady = false;
             lastCoolingReading = null;
             coolingNeedsAdmin = ex.NativeErrorCode == 5;
-            fanStatus.Text = ex.NativeErrorCode == 1223 ? "PawnIO setup canceled. Retry when ready."
+            if (!IsDisposed) fanStatus.Text = ex.NativeErrorCode == 1223 ? "PawnIO setup canceled. Retry when ready."
                 : coolingNeedsAdmin ? "Reading the fans needs administrator access." : ex.Message;
         }
         catch (Exception ex)
         {
             coolingReady = false;
             lastCoolingReading = null;
-            fanStatus.Text = ex.Message;
+            if (!IsDisposed) fanStatus.Text = ex.Message;
         }
         finally
         {
@@ -992,7 +1021,7 @@ internal sealed partial class ControlPanel : Form
             var report = Place(dialog, new TextBox
             {
                 Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false,
-                BackColor = Theme.Card, ForeColor = Theme.Text, Font = new Font("Consolas", 9.5f), BorderStyle = BorderStyle.FixedSingle
+                BackColor = Theme.Card, ForeColor = Theme.Text, Font = Theme.F("Consolas", 9.5f), BorderStyle = BorderStyle.FixedSingle
             }, M, 110, W, 390);
             string last = null;
             buttons[1].Enabled = false;
@@ -1102,7 +1131,7 @@ internal sealed partial class ControlPanel : Form
         return new Label
         {
             Text = text, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-            Font = new Font(size >= 15 ? "Segoe UI Semibold" : "Segoe UI", size),
+            Font = Theme.F(size >= 15 ? "Segoe UI Semibold" : "Segoe UI", size),
             ForeColor = color, Margin = Padding.Empty
         };
     }

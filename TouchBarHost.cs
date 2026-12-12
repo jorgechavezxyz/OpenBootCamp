@@ -483,9 +483,13 @@ internal sealed class TouchBarHost : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        // Stop touch input first so no callbacks arrive while things are torn down.
+        TouchBarInput stopInput;
+        lock (sync) { stopInput = input; input = null; }
+        if (stopInput != null) try { stopInput.Dispose(); } catch (Exception ex) { Trace.WriteLine(ex.Message); }
         wake.Set();
-        // Let the renderer finish first: its shutdown path still uses the timers.
-        if (!renderThread.Join(3000))
+        // Let the renderer finish first (a frame write can take up to its 5 s timeout).
+        if (!renderThread.Join(6000))
             Trace.WriteLine("Touch Bar renderer did not stop in time.");
         repeatTimer.Dispose();
         widgetTimer.Dispose();

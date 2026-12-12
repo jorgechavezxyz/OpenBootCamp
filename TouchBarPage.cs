@@ -344,7 +344,7 @@ internal sealed partial class ControlPanel
                     : action == TouchBarActions.Esc ? "" : action == TouchBarActions.FnLayer ? ""
                     : TouchBarActions.Glyphs[action] ?? "";
                 string caption = action < 0 ? "F1 – F12…" : TouchBarActions.Captions[action];
-                tiles[i] = Place(dialog, new Tile(glyph, caption) { GlyphSize = 18, Font = new Font("Segoe UI", 9.5f), Picture = action == TouchBarActions.App ? TouchBarRenderer.Logo : null },
+                tiles[i] = Place(dialog, new Tile(glyph, caption) { GlyphSize = 18, Font = Theme.F("Segoe UI", 9.5f), Picture = action == TouchBarActions.App ? TouchBarRenderer.Logo : null },
                     x, y, (W + 10) / Columns - 10, TileHeight);
             }
             var partial = Place(dialog, new Check("Send only the keys that change (experimental)"), M, 608, 420, 28);
@@ -784,7 +784,7 @@ internal sealed partial class ControlPanel
             var list = Place(form, new ListBox
             {
                 BackColor = Theme.Tile, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Segoe UI", 10.5f), IntegralHeight = false
+                Font = Theme.F("Segoe UI", 10.5f), IntegralHeight = false
             }, 16, 40, 428, 300);
             var keys = new List<string>(names.Keys);
             foreach (string name in keys)

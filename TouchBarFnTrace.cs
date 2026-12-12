@@ -141,6 +141,11 @@ internal sealed class TouchBarFnTrace : IDisposable
         ulong[] handles = { trace };
         uint r = ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
         if (!disposed && r != 0) TouchBarLog.Write("Fn trace ended: " + new Win32Exception((int)r).Message);
+        // ProcessTrace has returned, so no more callbacks can touch the logfile block.
+        if (!disposed) CloseTrace(trace);
+        disposed = true;
+        GC.KeepAlive(callback);
+        Free();
     }
 
     private void OnEvent(IntPtr record)
@@ -158,7 +163,7 @@ internal sealed class TouchBarFnTrace : IDisposable
     {
         if (disposed) return;
         disposed = true;
-        if (trace != ulong.MaxValue) CloseTrace(trace);   // ends ProcessTrace; the logfile block is kept for its last callbacks
+        if (trace != ulong.MaxValue) CloseTrace(trace);   // ends ProcessTrace; Run frees the logfile block after it returns
     }
 
     private void Free()

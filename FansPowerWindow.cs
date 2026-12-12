@@ -20,7 +20,7 @@ internal sealed class FanCurveChart : UiControl
         Text = title;
         Curve = curve;
         LineColor = color;
-        Font = new Font("Segoe UI", 10f);
+        Font = Theme.F("Segoe UI", 10f);
         Cursor = Cursors.Default;
         AccessibleName = title;
     }
@@ -302,7 +302,7 @@ internal sealed partial class ControlPanel
             var box = Place(form, new TextBox
             {
                 MaxLength = maxLength, BackColor = Theme.Tile, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Segoe UI", 11f), Text = initial ?? ""
+                Font = Theme.F("Segoe UI", 11f), Text = initial ?? ""
             }, 16, 42, width - 32, 30);
             var ok = Place(form, new Button { Text = "Save", DialogResult = DialogResult.OK }, 168, 96, 84, 36);
             var cancel = Place(form, new Button { Text = "Cancel", DialogResult = DialogResult.Cancel }, 260, 96, 84, 36);
