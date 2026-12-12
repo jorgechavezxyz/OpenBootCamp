@@ -9,26 +9,41 @@ internal sealed class MacModel
     internal string Id, Name;
     internal bool T2, TouchBar, Laptop;
     internal int Fans;                  // expected fan count (0 = fanless); the SMC's FNum always wins
-    internal CpuClass Cpu;              // null: power limits unknown (desktop Xeons, pre-2018 models)
+    internal CpuClass Cpu;              // Intel's rated TDP class of the CPUs this model shipped with
     internal bool PrecisionTrackpad;    // Apple's Boot Camp driver already provides a precision touchpad
+    // What the machine actually does under a long all-core load (package watts), from published
+    // measurements (see Source). 0 = no reliable measurement found.
+    internal int Sustained, Burst;
+    internal string Source;
 }
 
-// Power limits (watts) for a CPU family, as Quiet, Balanced, Turbo (PL1 sustained, PL2 burst) and
-// the highest sustained/burst values the sliders allow. Balanced is Intel's rated TDP; Turbo stays
-// within what the chassis is cooled for. All of these are clamped to what the CPU itself accepts.
+// Intel's rated TDP (PL1) for the CPU family a model shipped with. Used until the service has read
+// the installed CPU's own rating (MSR_PKG_POWER_INFO), which then replaces it.
 internal sealed class CpuClass
 {
     internal string Name;
-    internal int[][] Presets;           // { {pl1, pl2} Quiet, Balanced, Turbo }
-    internal int MaxPl1, MaxPl2;
+    internal int Tdp;
 
-    internal static readonly CpuClass Y7 = new CpuClass { Name = "7 W (Y-series)", Presets = new[] { new[] { 5, 7 }, new[] { 7, 12 }, new[] { 10, 15 } }, MaxPl1 = 12, MaxPl2 = 18 };
-    internal static readonly CpuClass Y10 = new CpuClass { Name = "10 W (Y-series)", Presets = new[] { new[] { 6, 9 }, new[] { 10, 15 }, new[] { 13, 20 } }, MaxPl1 = 15, MaxPl2 = 25 };
-    internal static readonly CpuClass U15 = new CpuClass { Name = "15 W (U-series)", Presets = new[] { new[] { 9, 15 }, new[] { 15, 25 }, new[] { 25, 35 } }, MaxPl1 = 30, MaxPl2 = 44 };
-    internal static readonly CpuClass U28 = new CpuClass { Name = "28 W (U-series)", Presets = new[] { new[] { 12, 20 }, new[] { 28, 40 }, new[] { 45, 64 } }, MaxPl1 = 64, MaxPl2 = 90 };
-    internal static readonly CpuClass H45 = new CpuClass { Name = "45 W (H-series)", Presets = new[] { new[] { 25, 45 }, new[] { 45, 90 }, new[] { 65, 107 } }, MaxPl1 = 90, MaxPl2 = 135 };
-    internal static readonly CpuClass S65 = new CpuClass { Name = "65 W (desktop)", Presets = new[] { new[] { 35, 65 }, new[] { 65, 90 }, new[] { 90, 125 } }, MaxPl1 = 125, MaxPl2 = 180 };
-    internal static readonly CpuClass S125 = new CpuClass { Name = "125 W (desktop)", Presets = new[] { new[] { 65, 125 }, new[] { 125, 180 }, new[] { 160, 220 } }, MaxPl1 = 200, MaxPl2 = 250 };
+    internal static readonly CpuClass Y5 = new CpuClass { Name = "Y-series", Tdp = 5 };     // 2015–17 MacBook (4.5 W)
+    internal static readonly CpuClass Y7 = new CpuClass { Name = "Y-series", Tdp = 7 };     // i5-8210Y
+    internal static readonly CpuClass Y10 = new CpuClass { Name = "Y-series", Tdp = 10 };   // Ice Lake NG4/NG7
+    internal static readonly CpuClass U15 = new CpuClass { Name = "U-series", Tdp = 15 };
+    internal static readonly CpuClass U28 = new CpuClass { Name = "U-series", Tdp = 28 };
+    internal static readonly CpuClass H45 = new CpuClass { Name = "H-series", Tdp = 45 };
+    internal static readonly CpuClass H47 = new CpuClass { Name = "H-series", Tdp = 47 };   // Haswell/Broadwell HQ
+    internal static readonly CpuClass S65 = new CpuClass { Name = "desktop", Tdp = 65 };
+    internal static readonly CpuClass S125 = new CpuClass { Name = "desktop", Tdp = 125 };
+    internal static readonly CpuClass W140 = new CpuClass { Name = "Xeon W", Tdp = 140 };
+    internal static readonly CpuClass W205 = new CpuClass { Name = "Xeon W", Tdp = 205 };
+}
+
+// Quiet / Balanced / Turbo (PL1 sustained, PL2 burst) and slider limits, all in watts.
+internal sealed class PowerProfile
+{
+    internal string Name;
+    internal int Tdp;
+    internal int[][] Presets;
+    internal int MaxPl1, MaxPl2;
 }
 
 internal static class MacModels
@@ -36,38 +51,84 @@ internal static class MacModels
     private static readonly Dictionary<string, MacModel> All = new Dictionary<string, MacModel>(StringComparer.OrdinalIgnoreCase);
     private static MacModel current;
 
-    private static void Add(string id, string name, int fans, bool t2, bool touchBar, bool laptop, CpuClass cpu, bool precision)
+    private static MacModel Add(string id, string name, int fans, bool t2, bool touchBar, bool laptop, CpuClass cpu, bool precision)
     {
-        All[id] = new MacModel { Id = id, Name = name, Fans = fans, T2 = t2, TouchBar = touchBar, Laptop = laptop, Cpu = cpu, PrecisionTrackpad = precision };
+        return All[id] = new MacModel { Id = id, Name = name, Fans = fans, T2 = t2, TouchBar = touchBar, Laptop = laptop, Cpu = cpu, PrecisionTrackpad = precision };
     }
+
+    private static void Measured(this MacModel m, int sustained, int burst, string source)
+    {
+        m.Sustained = sustained; m.Burst = burst; m.Source = source;
+    }
+
+    private const string Nbc = "https://www.notebookcheck.net/";
 
     static MacModels()
     {
         // T2 Macs (2018–2020): Apple's Boot Camp drivers include a precision touchpad.
-        Add("MacBookPro15,1", "MacBook Pro (15-inch, 2018–2019)", 2, true, true, true, CpuClass.H45, true);
-        Add("MacBookPro15,2", "MacBook Pro (13-inch, 2018–2019, four Thunderbolt 3 ports)", 2, true, true, true, CpuClass.U28, true);
-        Add("MacBookPro15,3", "MacBook Pro (15-inch, Vega graphics, 2018)", 2, true, true, true, CpuClass.H45, true);
-        Add("MacBookPro15,4", "MacBook Pro (13-inch, 2019, two Thunderbolt 3 ports)", 1, true, true, true, CpuClass.U15, true);
+        // MBP 15 2018 i9-8950HK: ~90 W at the start, 47–52 W sustained. (i7-8850H: 37.5 W in the Cinebench loop.)
+        Add("MacBookPro15,1", "MacBook Pro (15-inch, 2018–2019)", 2, true, true, true, CpuClass.H45, true)
+            .Measured(47, 90, Nbc + "Apple-MacBook-Pro-15-2018-2-9-GHz-i9-Vega-20-Laptop-Review.423029.0.html");
+        Add("MacBookPro15,3", "MacBook Pro (15-inch, Vega graphics, 2018)", 2, true, true, true, CpuClass.H45, true)
+            .Measured(47, 90, Nbc + "Apple-MacBook-Pro-15-2018-2-9-GHz-i9-Vega-20-Laptop-Review.423029.0.html");
+        // MBP 13 2018 i5-8259U: 48–49 W for ~5 s, then 20–40 W (31 W steady in Windows).
+        Add("MacBookPro15,2", "MacBook Pro (13-inch, 2018–2019, four Thunderbolt 3 ports)", 2, true, true, true, CpuClass.U28, true)
+            .Measured(31, 49, Nbc + "Apple-MacBook-Pro-13-2018-Touch-Bar-i5-Laptop-Review.316648.0.html");
+        // MBP 13 2019 two ports i5-8257U: ~40 W burst, 27–29 W sustained. The 2020 two-port model has the same CPU and chassis.
+        Add("MacBookPro15,4", "MacBook Pro (13-inch, 2019, two Thunderbolt 3 ports)", 1, true, true, true, CpuClass.U15, true)
+            .Measured(28, 40, Nbc + "Apple-MacBook-Pro-13-2019-Entry-Level-Pro-with-Touch-Bar-in-review.452940.0.html");
+        Add("MacBookPro16,3", "MacBook Pro (13-inch, 2020, two Thunderbolt 3 ports)", 1, true, true, true, CpuClass.U15, true)
+            .Measured(28, 40, Nbc + "Apple-MacBook-Pro-13-2019-Entry-Level-Pro-with-Touch-Bar-in-review.452940.0.html");
+        // MBP 13 2020 i5-1038NG7: levels off at ~33 W; cooling handles ~35 W. No burst figure.
+        Add("MacBookPro16,2", "MacBook Pro (13-inch, 2020, four Thunderbolt 3 ports)", 2, true, true, true, CpuClass.U28, true)
+            .Measured(33, 0, Nbc + "MacBook-Pro-13-2020-in-Review-Apple-s-subnotebook-only-gets-the-mandatory-update.467617.0.html");
+        // MBP 16 2019: Notebookcheck gives only whole-system power, no CPU package figure.
         Add("MacBookPro16,1", "MacBook Pro (16-inch, 2019)", 2, true, true, true, CpuClass.H45, true);
-        Add("MacBookPro16,2", "MacBook Pro (13-inch, 2020, four Thunderbolt 3 ports)", 2, true, true, true, CpuClass.U28, true);
-        Add("MacBookPro16,3", "MacBook Pro (13-inch, 2020, two Thunderbolt 3 ports)", 1, true, true, true, CpuClass.U15, true);
         Add("MacBookPro16,4", "MacBook Pro (16-inch, Radeon Pro 5600M, 2019)", 2, true, true, true, CpuClass.H45, true);
-        Add("MacBookAir8,1", "MacBook Air (Retina, 13-inch, 2018)", 1, true, false, true, CpuClass.Y7, true);
-        Add("MacBookAir8,2", "MacBook Air (Retina, 13-inch, 2019)", 1, true, false, true, CpuClass.Y7, true);
-        Add("MacBookAir9,1", "MacBook Air (Retina, 13-inch, 2020)", 1, true, false, true, CpuClass.Y10, true);
+        // Air 2018 i5-8210Y: almost 15 W for ~10 s, then 10.3–10.4 W. The 2019 Air has the same CPU.
+        Add("MacBookAir8,1", "MacBook Air (Retina, 13-inch, 2018)", 1, true, false, true, CpuClass.Y7, true)
+            .Measured(10, 15, Nbc + "Apple-MacBook-Air-2018-i5-256-GB-Laptop-Review.357481.0.html");
+        Add("MacBookAir8,2", "MacBook Air (Retina, 13-inch, 2019)", 1, true, false, true, CpuClass.Y7, true)
+            .Measured(10, 15, Nbc + "Apple-MacBook-Air-2018-i5-256-GB-Laptop-Review.357481.0.html");
+        // Air 2020 i3-1000NG4: up to 18 W, 10–11 W sustained (i5: 11.6 W).
+        Add("MacBookAir9,1", "MacBook Air (Retina, 13-inch, 2020)", 1, true, false, true, CpuClass.Y10, true)
+            .Measured(11, 18, Nbc + "Apple-MacBook-Air-2020-Review-Is-the-Core-i3-the-better-choice.465534.0.html");
         Add("Macmini8,1", "Mac mini (2018)", 1, true, false, false, CpuClass.S65, false);
         Add("iMac20,1", "iMac (Retina 5K, 27-inch, 2020)", 1, true, false, false, CpuClass.S65, false);
-        Add("iMac20,2", "iMac (Retina 5K, 27-inch, 2020, Core i9)", 1, true, false, false, CpuClass.S125, false);
-        Add("iMacPro1,1", "iMac Pro (2017)", 2, true, false, false, null, false);
-        Add("MacPro7,1", "Mac Pro (2019)", 4, true, false, false, null, false);
+        // iMac 2020 i9-10910: 160 W at the start, 115–120 W sustained in Cinebench.
+        Add("iMac20,2", "iMac (Retina 5K, 27-inch, 2020, Core i9)", 1, true, false, false, CpuClass.S125, false)
+            .Measured(117, 160, Nbc + "Apple-iMac-27-Mid-2020-Review-The-All-in-One-gets-a-matte-display.503306.0.html");
+        Add("iMacPro1,1", "iMac Pro (2017)", 2, true, false, false, CpuClass.W140, false);
+        Add("MacPro7,1", "Mac Pro (2019)", 4, true, false, false, CpuClass.W205, false);
 
-        // T1 Touch Bar MacBook Pros (2016–2017).
-        Add("MacBookPro13,2", "MacBook Pro (13-inch, 2016, four Thunderbolt 3 ports)", 2, false, true, true, CpuClass.U28, false);
+        // 2016–2017 MacBook Pros (T1 Touch Bar on 13,2 13,3 14,2 14,3).
+        // MBP 13 2016 i5-6267U: 35 W steady in Prime95 + FurMark.
+        Add("MacBookPro13,2", "MacBook Pro (13-inch, 2016, four Thunderbolt 3 ports)", 2, false, true, true, CpuClass.U28, false)
+            .Measured(35, 0, Nbc + "Apple-MacBook-Pro-13-Late-2016-2-9-GHz-i5-Touch-Bar-Notebook-Review.185639.0.html");
         Add("MacBookPro13,3", "MacBook Pro (15-inch, 2016)", 2, false, true, true, CpuClass.H45, false);
+        // MBP 13 2017 i5-7267U drops to ~10 W in Notebookcheck's stress test (thermal throttling), so it isn't used as a target.
         Add("MacBookPro14,2", "MacBook Pro (13-inch, 2017, four Thunderbolt 3 ports)", 2, false, true, true, CpuClass.U28, false);
         Add("MacBookPro14,3", "MacBook Pro (15-inch, 2017)", 2, false, true, true, CpuClass.H45, false);
         Add("MacBookPro13,1", "MacBook Pro (13-inch, 2016, two Thunderbolt 3 ports)", 1, false, false, true, CpuClass.U15, false);
-        Add("MacBookPro14,1", "MacBook Pro (13-inch, 2017, two Thunderbolt 3 ports)", 1, false, false, true, CpuClass.U15, false);
+        // MBP 13 2017 two ports i5-7360U: 23–24 W in the stress test.
+        Add("MacBookPro14,1", "MacBook Pro (13-inch, 2017, two Thunderbolt 3 ports)", 1, false, false, true, CpuClass.U15, false)
+            .Measured(23, 0, Nbc + "Apple-MacBook-Pro-13-Mid-2017-i5-without-Touch-Bar-Review.234282.0.html");
+
+        // 2015–2017 models with published measurements.
+        // MBP 15 2015 i7-4870HQ: 63 W at the start, 47 W at the end of the loop.
+        Add("MacBookPro11,4", "MacBook Pro (Retina, 15-inch, Mid 2015)", 2, false, false, true, CpuClass.H47, false)
+            .Measured(47, 63, Nbc + "Apple-MacBook-Pro-Retina-15-Mid-2015-Review.144402.0.html");
+        Add("MacBookPro11,5", "MacBook Pro (Retina, 15-inch, Mid 2015, Radeon)", 2, false, false, true, CpuClass.H47, false)
+            .Measured(47, 63, Nbc + "Apple-MacBook-Pro-Retina-15-Mid-2015-Review.144402.0.html");
+        // MBP 13 2015 i5-5257U: "clearly below 20 W" in Cinebench (no exact figure).
+        Add("MacBookPro12,1", "MacBook Pro (Retina, 13-inch, Early 2015)", 1, false, false, true, CpuClass.U28, false);
+        // Air 2015 i7-5650U: ~22 W max, exceeds its 15 W TDP by 5–7 W permanently.
+        Add("MacBookAir7,2", "MacBook Air (13-inch, 2015–2017)", 1, false, false, true, CpuClass.U15, false)
+            .Measured(21, 22, Nbc + "Apple-MacBook-Air-13-2015-Notebook-Review.144375.0.html");
+        Add("MacBookAir7,1", "MacBook Air (11-inch, 2015)", 1, false, false, true, CpuClass.U15, false);
+        Add("MacBook8,1", "MacBook (Retina, 12-inch, 2015)", 0, false, false, true, CpuClass.Y5, false);
+        Add("MacBook9,1", "MacBook (Retina, 12-inch, 2016)", 0, false, false, true, CpuClass.Y5, false);
+        Add("MacBook10,1", "MacBook (Retina, 12-inch, 2017)", 0, false, false, true, CpuClass.Y5, false);
     }
 
     // This Mac's identifier (e.g. MacBookPro15,2), from the firmware tables.
@@ -97,22 +158,41 @@ internal static class MacModels
         }
     }
 
-    // Power limit presets for this Mac. Models not in the table get presets scaled from the
-    // CPU's rated power (MSR_PKG_POWER_INFO), once the service has read it.
+    // The installed CPU's rated power (MSR_PKG_POWER_INFO), read by the service. 0 until known.
+    // Apple's firmware programs PL1 = 100 W, so the startup limit can't be used as the rating.
     internal static double FirmwareTdp;
-    internal static CpuClass Power
+
+    // Presets, from Intel's rating and what the machine measurably sustains:
+    //   Quiet    PL1 60 % of TDP, PL2 = TDP          (cool and quiet, below the rating)
+    //   Balanced PL1 = what Apple's own tuning sustains (measured), or TDP; PL2 = measured burst, or 1.4 × TDP
+    //   Turbo    PL1 = 1.3 × the higher of those; PL2 = the higher of measured burst and 1.8 × TDP
+    //   Sliders  up to 1.6 × / 2.2 × (the CPU still protects itself at its thermal limit).
+    internal static PowerProfile Power
     {
         get
         {
-            if (Current.Cpu != null) return Current.Cpu;
-            double t = FirmwareTdp >= 5 && FirmwareTdp <= 250 ? FirmwareTdp : 28;
+            MacModel m = Current;
+            double t = FirmwareTdp >= 3 && FirmwareTdp <= 300 ? FirmwareTdp : m.Cpu != null ? m.Cpu.Tdp : 28;
             Func<double, int> w = x => (int)Math.Max(5, Math.Round(x));
-            return new CpuClass
+            double sustained = m.Sustained > 0 ? m.Sustained : t;
+            double burst = m.Burst > 0 ? m.Burst : t * 1.4;
+            double top = Math.Max(t, sustained);
+            var p = new PowerProfile
             {
-                Name = t.ToString("0") + " W (rated by the CPU)",
-                Presets = new[] { new[] { w(t * 0.6), w(t) }, new[] { w(t), w(t * 1.4) }, new[] { w(t * 1.3), w(t * 1.8) } },
-                MaxPl1 = w(t * 1.6), MaxPl2 = w(t * 2.2)
+                Tdp = w(t),
+                Name = t.ToString("0") + " W " + (m.Cpu != null ? m.Cpu.Name : "CPU") + (m.Sustained > 0 ? ", sustains ~" + m.Sustained + " W" : ""),
+                Presets = new[]
+                {
+                    new[] { w(t * 0.6), w(t) },
+                    new[] { w(sustained), w(Math.Max(sustained, burst)) },
+                    new[] { w(top * 1.3), w(Math.Max(burst * 1.2, t * 1.8)) }
+                },
+                MaxPl1 = w(top * 1.6),
+                MaxPl2 = w(Math.Max(burst * 1.3, t * 2.2))
             };
+            p.Presets[2][1] = Math.Max(p.Presets[2][1], p.Presets[2][0]);
+            p.MaxPl2 = Math.Max(p.MaxPl2, p.MaxPl1);
+            return p;
         }
     }
 }
