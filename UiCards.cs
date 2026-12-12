@@ -236,7 +236,7 @@ internal sealed partial class ControlPanel
 {
     // Tools → System check: the setup pieces the main window does not already show.
     // Rows are { "1" or "0", name, detail }.
-    private System.Collections.Generic.List<string[]> BuildChecks()
+    private System.Collections.Generic.List<string[]> BuildChecks(string touchBar)
     {
         var rows = new System.Collections.Generic.List<string[]>();
         Action<bool, string, string> add = (ok, name, detail) => rows.Add(new[] { ok ? "1" : "0", name, detail });
@@ -255,11 +255,14 @@ internal sealed partial class ControlPanel
         bool pawn = !CoolingHardware.DriverMissing() && CoolingHardware.FindModule() != null;
         add(mfc || pawn, "Fan driver", mfc ? "Macs Fan Control SMC driver" : pawn ? "PawnIO (reading fans needs administrator rights)"
             : "None: rerun the installer with the fan control driver ticked");
-        add(ChargeLimit.DriverInstalled(), "Charge limit", ChargeLimit.DriverInstalled() ? "Available" : "Needs the Macs Fan Control driver");
+        if ((SystemInformation.PowerStatus.BatteryChargeStatus & BatteryChargeStatus.NoSystemBattery) == 0)
+        {
+            bool charge = ChargeLimit.DriverInstalled();
+            add(charge, "Charge limit", charge ? "Available" : "Needs the Macs Fan Control driver");
+        }
 
-        if (mm.TouchBar || touchBarPath != null)
-            add(touchBarPath != null, "Touch Bar", touchBarPath == null ? "Apple driver: run Touch Bar setup for custom layouts"
-                : touchBarHost != null ? touchBarHost.Status + (touchBarHost.FnSupported ? " Fn key tracked." : "") : "Windows driver installed");
+        if (mm.TouchBar || touchBar != null)
+            add(touchBar != null, "Touch Bar", touchBar ?? "Apple driver: run Touch Bar setup for custom layouts");
 
         MacBoot.Target mac = MacBoot.Find();
         add(mac != null, "macOS", mac != null ? "Found on partition " + mac.Number : "Not installed");
@@ -277,7 +280,7 @@ internal sealed partial class ControlPanel
             foreach (string detail in CoolingHardware.ReadFanDetails().Split('\n'))
                 if (detail.Trim().Length > 0) s.AppendLine("    " + detail.Trim());
         }
-        catch (Exception) { }
+        catch (Exception ex) { s.AppendLine("Fan details unavailable: " + ex.Message); }
         return s.ToString();
     }
 }

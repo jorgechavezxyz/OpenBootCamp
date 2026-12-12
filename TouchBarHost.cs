@@ -15,7 +15,7 @@ internal sealed class TouchBarHost : IDisposable
     private readonly object sync = new object();
     private readonly AutoResetEvent wake = new AutoResetEvent(false);
     private readonly Thread renderThread;
-    private readonly Mutex ownership;
+    private readonly Semaphore ownership;   // not a mutex: it is taken on a worker thread and released on the UI thread
     private Mutex userOwnership;   // Global\T2Control.TouchBarUser, held by a signed-in T2 Control so the service steps aside
     private volatile bool disposed;
 
@@ -47,7 +47,7 @@ internal sealed class TouchBarHost : IDisposable
 
     internal event Action<string> StatusChanged;
 
-    private TouchBarHost(TouchBarLayout layout, Mutex ownership)
+    private TouchBarHost(TouchBarLayout layout, Semaphore ownership)
     {
         this.layout = layout;
         this.ownership = ownership;
@@ -65,10 +65,9 @@ internal sealed class TouchBarHost : IDisposable
     // Returns null when another T2 Control process already drives the Touch Bar.
     internal static TouchBarHost Start(TouchBarLayout layout)
     {
-        var mutex = new Mutex(false, MutexName);
-        bool owned;
-        try { owned = mutex.WaitOne(0); }
-        catch (AbandonedMutexException) { owned = true; }
+        // A process that exits without disposing closes its handle, and the semaphore goes with it.
+        var mutex = new Semaphore(1, 1, MutexName);
+        bool owned = mutex.WaitOne(0);
         if (!owned)
         {
             mutex.Dispose();
@@ -559,7 +558,7 @@ internal sealed class TouchBarHost : IDisposable
         SiteIcons.Changed -= IconArrived;
         collapseTimer.Dispose();
         sliderWriter.Dispose();
-        try { ownership.ReleaseMutex(); } catch (ApplicationException) { }
+        try { ownership.Release(); } catch (SemaphoreFullException) { }
         ownership.Dispose();
         if (userOwnership != null) userOwnership.Dispose();   // closing the last handle lets the service take over
     }

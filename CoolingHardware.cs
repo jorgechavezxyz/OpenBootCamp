@@ -70,6 +70,11 @@ internal static partial class CoolingHardware
         }
     }
 
+    internal sealed class SmcBusyException : InvalidOperationException
+    {
+        internal SmcBusyException() : base("The Apple SMC is busy. The next reading will retry.") { }
+    }
+
     internal static CoolingReading ReadCooling()
     {
         using (var handle = OpenCoolingSession())
@@ -129,6 +134,9 @@ internal static partial class CoolingHardware
         // Preferred: the signed Apple SMC driver from Macs Fan Control (no administrator rights).
         SafeFileHandle mfc = MfcSmc.Open();
         if (mfc != null) return new Smc(mfc, true);
+        // Installed but its single handle is held elsewhere (fan control, the service): not a missing
+        // driver, so don't fall back to PawnIO or ask for setup.
+        if (MfcSmc.Available()) throw new SmcBusyException();
         if (!MacModels.Current.T2)
             throw new InvalidOperationException("Fan control on this Mac needs the Apple SMC driver from Macs Fan Control. Re-run the openbootcamp installer and tick it.");
         byte[] module = FindModule();

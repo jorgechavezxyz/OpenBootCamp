@@ -238,9 +238,11 @@ internal sealed partial class ControlPanel : Form
             ClientSize = new Size(ClientSize.Width + SystemInformation.VerticalScrollBarWidth, available);
         IntPtr ensureHandle = Handle;   // so show/toggle signals can BeginInvoke from the start
         if (!preview)
+        {
             SetUpTray();
             ListenForShow();
             StartAppGuard();
+        }
         Shown += async delegate
         {
             try { await InitialLoad(); UpdateHero(); }
@@ -448,7 +450,8 @@ internal sealed partial class ControlPanel : Form
         refreshTimer = new Timer { Interval = 3000 };
         refreshTimer.Tick += async delegate
         {
-            if (!Visible) return;   // hidden in the tray: nothing on screen to update
+            if (!Visible || ticking) return;   // hidden in the tray, or the last refresh is still running
+            ticking = true;
             try
             {
                 if (!preview) await RefreshTdp();
@@ -457,6 +460,7 @@ internal sealed partial class ControlPanel : Form
                     await RefreshCooling(false);
             }
             catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Refresh failed: " + ex.Message); }
+            finally { ticking = false; }
         };
         return y;
     }
@@ -702,6 +706,10 @@ internal sealed partial class ControlPanel : Form
             coolingNeedsAdmin = false;
             lastCoolingReading = reading;
             if (!IsDisposed) fanStatus.Text = "Last reading at " + DateTime.Now.ToString("T") + ".";
+        }
+        catch (CoolingHardware.SmcBusyException)
+        {
+            // Momentary: keep the last reading and the ready state.
         }
         catch (Win32Exception ex)
         {
@@ -1021,6 +1029,7 @@ internal sealed partial class ControlPanel : Form
     }
 
     private int resumeFanMode = -1;
+    private bool ticking;
     private volatile object wifiRecoveryStateBox;
     private bool? wifiRecoveryState { get { return (bool?)wifiRecoveryStateBox; } set { wifiRecoveryStateBox = value; } }
 
@@ -1131,7 +1140,10 @@ internal sealed partial class ControlPanel : Form
             if (!preview)
                 dialog.Shown += async delegate
                 {
-                    try { rows = await Task.Run(() => BuildChecks()); }
+                    // UI-owned state is read here, on the UI thread.
+                    string touch = touchBarPath == null ? null
+                        : touchBarHost != null ? touchBarHost.Status + (touchBarHost.FnSupported ? " Fn key tracked." : "") : "Windows driver installed";
+                    try { rows = await Task.Run(() => BuildChecks(touch)); }
                     catch (Exception ex) { rows = new System.Collections.Generic.List<string[]> { new[] { "0", "System check", ex.Message } }; }
                     if (dialog.IsDisposed) return;
                     list.Rows = rows;
