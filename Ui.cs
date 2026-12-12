@@ -315,6 +315,33 @@ internal sealed class FlatButton : UiControl
 {
     internal string Glyph;
     internal bool Primary;
+    private string unavailable;
+    private static readonly ToolTip Tips = new ToolTip { InitialDelay = 200, AutoPopDelay = 15000 };
+
+    // Greyed out but still hoverable and clickable: hovering shows why, clicking explains it.
+    // (A disabled control would show neither.)
+    internal string Unavailable
+    {
+        get { return unavailable; }
+        set
+        {
+            if (unavailable == value) return;
+            unavailable = value;
+            Tips.SetToolTip(this, value);
+            Cursor = value == null ? Cursors.Hand : Cursors.Help;
+            Invalidate();
+        }
+    }
+
+    protected override void OnClick(EventArgs e)
+    {
+        if (unavailable != null)
+        {
+            MessageBox.Show(FindForm(), unavailable, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        base.OnClick(e);
+    }
 
     internal FlatButton(string glyph, string text, bool primary = false)
     {
@@ -333,16 +360,17 @@ internal sealed class FlatButton : UiControl
         Graphics g = Prepare(e);
         float radius = S(6);
         var r = new RectangleF(1, 1, Width - 3, Height - 3);
-        Color fill = !Enabled ? Theme.Card : pressed ? Theme.Tile : hover ? Theme.TileHover : Theme.Tile;
+        bool on = Enabled && unavailable == null;
+        Color fill = !on ? Theme.Card : pressed ? Theme.Tile : hover ? Theme.TileHover : Theme.Tile;
         Theme.FillRound(g, fill, r, radius);
-        if (Primary && Enabled)
+        if (Primary && on)
         {
             float w = S(2.2f);
             Theme.DrawRound(g, Theme.Accent, w, new RectangleF(w / 2 + 1, w / 2 + 1, Width - w - 3, Height - w - 3), radius);
         }
         else if (Focused)
             Theme.DrawRound(g, Color.FromArgb(150, 255, 255, 255), S(1.2f), new RectangleF(2, 2, Width - 5, Height - 5), radius);
-        Color text = Enabled ? Theme.Text : Color.FromArgb(120, 120, 120);
+        Color text = on ? Theme.Text : Color.FromArgb(120, 120, 120);
         Size size = TextRenderer.MeasureText(g, Text, Font, Size.Empty, TextFormatFlags.NoPadding);
         bool icon = !String.IsNullOrEmpty(Glyph);
         float iconWidth = S(22), iconGap = S(30);

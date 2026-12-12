@@ -120,14 +120,17 @@ internal static partial class CoolingHardware
             ? rpm.Value.ToString("N0") + " RPM" : "Unavailable";
     }
 
-    private static double? TryFanValue(SafeFileHandle handle, string key)
+    private static double? TryFanValue(Smc handle, string key)
     {
         try { return ReadNumber(handle, key); }
         catch (InvalidOperationException) { return null; }
     }
 
-    private static SafeFileHandle OpenCoolingSession()
+    private static Smc OpenCoolingSession()
     {
+        // Preferred: the signed Apple SMC driver from Macs Fan Control (no administrator rights).
+        SafeFileHandle mfc = MfcSmc.Open();
+        if (mfc != null) return new Smc(mfc, true);
         byte[] module = FindModule();
         if (module == null)
             throw new InvalidOperationException("Set up cooling to download the signed Apple T2 module.");
@@ -149,7 +152,7 @@ internal static partial class CoolingHardware
             if (!DeviceIoControl(handle, LoadModule, module, (uint)module.Length, null, 0, out returned, IntPtr.Zero))
                 throw DriverError("Load Apple T2 SMC module", Marshal.GetLastWin32Error());
 
-            return handle;
+            return new Smc(handle, false);
         }
         catch
         {
@@ -158,7 +161,7 @@ internal static partial class CoolingHardware
         }
     }
 
-    private static double? ReadTemperature(SafeFileHandle handle, string key)
+    private static double? ReadTemperature(Smc handle, string key)
     {
         try
         {
@@ -178,7 +181,7 @@ internal static partial class CoolingHardware
         }
     }
 
-    private static double ReadSpeed(SafeFileHandle handle, string key)
+    private static double ReadSpeed(Smc handle, string key)
     {
         double rpm = ReadNumber(handle, key);
         if (Double.IsNaN(rpm) || rpm < 0 || rpm > 16383)
@@ -186,7 +189,7 @@ internal static partial class CoolingHardware
         return rpm;
     }
 
-    private static double ReadNumber(SafeFileHandle handle, string key)
+    private static double ReadNumber(Smc handle, string key)
     {
         byte[] info = ReadKey(handle, 0x13, key, 6);
         int length = info[0];
@@ -212,8 +215,10 @@ internal static partial class CoolingHardware
         throw new InvalidOperationException("Unsupported SMC number format: " + type.Trim() + ".");
     }
 
-    private static byte[] ReadKey(SafeFileHandle handle, long command, string key, int length)
+    private static byte[] ReadKey(Smc smc, long command, string key, int length)
     {
+        if (smc.Mfc) return MfcSmc.ReadKey(smc.Handle, command, key, length);
+        SafeFileHandle handle = smc.Handle;
         const int nameLength = 32;
         var input = new byte[nameLength + 3 * sizeof(long)];
         Encoding.ASCII.GetBytes("ioctl_smc_read").CopyTo(input, 0);

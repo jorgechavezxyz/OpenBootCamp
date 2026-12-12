@@ -46,7 +46,7 @@ internal static partial class CoolingHardware
         });
     }
 
-    private static T WithSmcSession<T>(Func<SafeFileHandle, T> operation)
+    private static T WithSmcSession<T>(Func<Smc, T> operation)
     {
         using (var bios = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS"))
         {
@@ -71,7 +71,7 @@ internal static partial class CoolingHardware
         }
     }
 
-    private static string ControlWithRecovery(SafeFileHandle handle, CancellationToken stop, Action<string> progress, int[][] curves)
+    private static string ControlWithRecovery(Smc handle, CancellationToken stop, Action<string> progress, int[][] curves)
     {
         if (ReadNumber(handle, "FNum") != 2)
             throw new InvalidOperationException("The SMC did not report the two expected fans.");
@@ -186,7 +186,7 @@ internal static partial class CoolingHardware
         }
     }
 
-    private static double GetCurveTemperature(SafeFileHandle handle)
+    private static double GetCurveTemperature(Smc handle)
     {
         double? temperature = ReadTemperature(handle, "TCXC");
         if (!temperature.HasValue)
@@ -217,7 +217,7 @@ internal static partial class CoolingHardware
         return (float)Math.Min(maximum, Math.Max(automaticTarget, minimum + (maximum - minimum) * percent / 100.0));
     }
 
-    private static void WaitForFanTarget(SafeFileHandle handle, string key, float requested, CancellationToken stop)
+    private static void WaitForFanTarget(Smc handle, string key, float requested, CancellationToken stop)
     {
         double mode = -1;
         double target = -1;
@@ -234,7 +234,7 @@ internal static partial class CoolingHardware
             + " RPM after requesting " + requested.ToString("N0") + " RPM in manual mode.");
     }
 
-    private static void RequireFormat(SafeFileHandle handle, string key, int length, params string[] formats)
+    private static void RequireFormat(Smc handle, string key, int length, params string[] formats)
     {
         byte[] info = ReadKey(handle, 0x13, key, 6);
         string type = Encoding.ASCII.GetString(info, 1, 4).TrimEnd(' ', '\0');
@@ -242,7 +242,7 @@ internal static partial class CoolingHardware
             throw new InvalidOperationException(key + " has an unsupported SMC format.");
     }
 
-    private static string RestoreFanAuto(SafeFileHandle handle, string mode)
+    private static string RestoreFanAuto(Smc handle, string mode)
     {
         string lastError = null;
         for (int attempt = 0; attempt < 3; attempt++)
@@ -267,11 +267,13 @@ internal static partial class CoolingHardware
         return lastError;
     }
 
-    private static void WriteFanKey(SafeFileHandle handle, string key, byte[] value)
+    private static void WriteFanKey(Smc smc, string key, byte[] value)
     {
         if (!((key == "F0Md" || key == "F1Md") && value.Length == 1 && value[0] <= 1)
             && !((key == "F0Tg" || key == "F1Tg") && value.Length == 4))
             throw new ArgumentException("Unsupported fan write.", "key");
+        if (smc.Mfc) { MfcSmc.Write(smc.Handle, key, value); return; }
+        SafeFileHandle handle = smc.Handle;
 
         const int nameLength = 32;
         var input = new byte[nameLength + 34 * sizeof(long)];

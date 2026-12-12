@@ -127,6 +127,11 @@ internal sealed partial class ControlPanel : Form
             Environment.ExitCode = FanBoostWorker.Run(args);
             return;
         }
+        if (args.Length > 0 && args[0] == "--restart-macos")
+        {
+            Environment.ExitCode = MacBoot.RunElevated();
+            return;
+        }
         if (args.Length > 0 && args[0] == "--touch-bar-service")
         {
             System.ServiceProcess.ServiceBase.Run(new TouchBarService());
@@ -390,7 +395,10 @@ internal sealed partial class ControlPanel : Form
         cy += 30;
         batteryDetail = Place(battery, new Caption("Reading battery health…", 8.5f, Theme.Muted), P, cy, IW - 128, 32);
         var limit = Place(battery, SmallButton("", "Charge limit"), P + IW - 122, cy, 122, 30);
-        limit.Enabled = !preview && coolingSupported;
+        limit.Enabled = !preview;
+        if (!coolingSupported) limit.Unavailable = "The charge limit is supported on the MacBook Pro 15,2 (2018–2019 13-inch) only.";
+        else if (!ChargeLimit.DriverInstalled())
+            limit.Unavailable = "Needs the Apple SMC driver from Macs Fan Control 1.5.16. Re-run the openbootcamp installer and tick \"Macs Fan Control\" to add it.";
         limit.Click += async delegate
         {
             limit.Enabled = false;
@@ -399,6 +407,14 @@ internal sealed partial class ControlPanel : Form
         };
         cy += 32;
         y = EndCard(battery, cy);
+
+        // Restart in macOS: one-time boot into macOS, the way Boot Camp and macOS `bless` do it.
+        var macos = Place(body, SmallButton("\uE7E8", "Restart in macOS"), M, y, W, 34);
+        macos.Enabled = !preview;
+        if (MacBoot.Find() == null)
+            macos.Unavailable = "macOS is not installed on this Mac.";
+        macos.Click += delegate { RestartInMacOS(); };
+        y += 34 + 10;
 
         status = Place(body, new Caption("", 8.5f, Theme.Muted), M + 4, y - 2, W - 8, 30);
         status.TextAlign = ContentAlignment.TopLeft;
@@ -525,7 +541,8 @@ internal sealed partial class ControlPanel : Form
         var touch = ReadTouchBarBrightness();
         StartTouchBar();
         var touchStatus = UpdateTouchBarStatus();
-        if (coolingSupported && !coolingReady && !readingFans && CoolingHardware.FindModule() != null && !CoolingHardware.DriverMissing())
+        if (coolingSupported && !coolingReady && !readingFans
+            && (MfcSmc.Available() || (CoolingHardware.FindModule() != null && !CoolingHardware.DriverMissing())))
             await RefreshCooling(false);
         await battery;
         await touch;
@@ -962,6 +979,25 @@ internal sealed partial class ControlPanel : Form
         }
     }
 
+    private int resumeFanMode = -1;
+
+    // After wake: restart a fan curve or boost that sleep interrupted, and refresh the power readings
+    // (the service re-applies the watt limits itself).
+    private async Task AfterResume()
+    {
+        try
+        {
+            await Task.Delay(5000);   // let the SMC and drivers settle
+            if (IsDisposed) return;
+            int mode = resumeFanMode;
+            resumeFanMode = -1;
+            if (mode == 2 && fanControlStop == null && !readingFans && coolingReady)
+                await SelectFanMode(mode);
+            if (!IsDisposed) await RefreshTdp();
+        }
+        catch (Exception ex) { TouchBarLog.Write("After resume: " + ex.Message); }
+    }
+
     protected override void WndProc(ref Message message)
     {
         // Sign-out, shutdown or an installer (Restart Manager) closing apps: exit for real, so the
@@ -973,9 +1009,15 @@ internal sealed partial class ControlPanel : Form
         const int PowerStatusChange = 0x000A;
         const int ResumeAutomatic = 0x0012;
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == ResumeAutomatic)
+        {
             ResumeTouchBar();
+            BeginInvoke((Action)(async () => await AfterResume()));
+        }
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == Suspend && fanControlStop != null)
+        {
+            resumeFanMode = fanMode;   // the SMC drops manual fan control in sleep: resume it after wake
             fanControlStop.Cancel();
+        }
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == PowerStatusChange && batteryHeader != null)
         {
             batteryHeader.SetDetail(ReadBatteryStatus());
@@ -1013,8 +1055,8 @@ internal sealed partial class ControlPanel : Form
         {
             const int M = 20, W = 720;
             Place(dialog, new Header("", "Diagnostics"), M, 16, W, 30);
-            string[] names = { "Scan this PC", "Copy report", "Fan details", "Trackpad", "Startup Disk", "Audio" };
-            string[] glyphs = { "\uE721", "\uE8C8", "\uE9CA", "\uEFA5", "\uE7F8", "\uE767" };
+            string[] names = { "Status", "Device report", "Copy", "Trackpad", "Audio" };
+            string[] glyphs = { "\uE9D9", "\uE721", "\uE8C8", "\uEFA5", "\uE767" };
             var buttons = new FlatButton[names.Length];
             for (int i = 0; i < names.Length; i++)
                 buttons[i] = Place(dialog, new FlatButton(glyphs[i], names[i], i == 0), M + i * (W + 8) / names.Length, 56, (W + 8) / names.Length - 8, 40);
@@ -1024,38 +1066,30 @@ internal sealed partial class ControlPanel : Form
                 BackColor = Theme.Card, ForeColor = Theme.Text, Font = Theme.F("Consolas", 9.5f), BorderStyle = BorderStyle.FixedSingle
             }, M, 110, W, 390);
             string last = null;
-            buttons[1].Enabled = false;
-            foreach (int i in new[] { 0, 3, 4, 5 })
+            foreach (int i in new[] { 0, 1, 3, 4 })
                 buttons[i].Enabled = !preview;
-            report.Text = preview ? "Preview mode. Device inventory is disabled." : "Run a scan to view device and driver details.";
-            buttons[0].Click += async delegate
+            buttons[2].Enabled = false;
+            Func<Func<string>, Task> show = async build =>
             {
-                buttons[0].Enabled = buttons[1].Enabled = false;
-                report.Text = "Reading Windows device inventory...";
-                try { last = await Task.Run((Func<string>)BuildReport); }
-                catch (Exception ex) { last = "Inventory unavailable. " + ex.Message; }
+                buttons[0].Enabled = buttons[1].Enabled = buttons[2].Enabled = false;
+                report.Text = "Checking…";
+                try { last = await Task.Run(build); }
+                catch (Exception ex) { last = "Unavailable. " + ex.Message; }
                 if (report.IsDisposed) return;
-                report.Text = last;
-                buttons[0].Enabled = buttons[1].Enabled = true;
+                report.Text = last.Replace("\r\n", "\n").Replace("\n", "\r\n");
+                buttons[0].Enabled = buttons[1].Enabled = buttons[2].Enabled = true;
             };
-            buttons[1].Click += delegate
+            buttons[0].Click += async delegate { await show(BuildStatus); };
+            buttons[1].Click += async delegate { await show(BuildReport); };
+            buttons[2].Click += delegate
             {
                 try { Clipboard.SetText(last); }
                 catch (System.Runtime.InteropServices.ExternalException) { MessageBox.Show(dialog, "Clipboard is busy. Select and copy the report manually.", Text); }
             };
-            buttons[2].Enabled = coolingReady && !readingFans && !preview;
-            buttons[2].Click += async delegate
-            {
-                if (readingFans || fanControlStop != null) { report.Text = "Fans are busy (being read or controlled). Try again when that finishes."; return; }
-                buttons[2].Enabled = false;
-                readingFans = true;
-                try { report.Text = (await Task.Run((Func<string>)CoolingHardware.ReadFanDetails)).Replace("\n", "\r\n").Replace("\r\r", "\r"); }
-                catch (Exception ex) { if (!report.IsDisposed) report.Text = "Fan details unavailable. " + ex.Message; }
-                finally { readingFans = false; if (!buttons[2].IsDisposed) buttons[2].Enabled = true; }
-            };
             buttons[3].Click += delegate { ShowTrackpadSupport(); };
-            buttons[4].Click += delegate { ShowStartupDisk(); };
-            buttons[5].Click += delegate { ShowAudioTools(); };
+            buttons[4].Click += delegate { ShowAudioTools(); };
+            if (preview) report.Text = "Preview mode. Diagnostics are disabled.";
+            else dialog.Shown += async delegate { await show(BuildStatus); };   // status loads by itself
             Theme.ShowScaled(dialog, this);
         }
     }

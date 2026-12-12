@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.ServiceProcess;
 using System.Threading;
+using System.Security.AccessControl;
 
 // Windows service "T2TouchBar": drives the Touch Bar from boot (lock screen, sign-in screen) with
 // the default layout, and steps aside while a signed-in openbootcamp owns the Touch Bar.
@@ -10,6 +11,34 @@ internal sealed class TouchBarService : ServiceBase
 {
     internal const string Name = "T2TouchBar";
     internal const string UserMutex = @"Global\T2Control.TouchBarUser";
+    private const string WantedName = @"Global\openbootcamp.TouchBarWanted", ReleasedName = @"Global\openbootcamp.TouchBarReleased";
+    private EventWaitHandle wanted, released;
+
+    // Signed-in user: wait (briefly) until the service has stopped drawing. Returns at once when
+    // the service isn't running or isn't showing the bar.
+    internal static void WaitForRelease(int timeoutMs)
+    {
+        EventWaitHandle want, done;
+        if (!EventWaitHandle.TryOpenExisting(WantedName, EventWaitHandleRights.Modify | EventWaitHandleRights.Synchronize, out want)) return;
+        using (want)
+        {
+            if (!EventWaitHandle.TryOpenExisting(ReleasedName, EventWaitHandleRights.Synchronize, out done)) return;
+            using (done)
+            {
+                want.Set();
+                if (!done.WaitOne(timeoutMs)) TouchBarLog.Write("Touch Bar service did not confirm the handover in time.");
+            }
+        }
+    }
+
+    private static EventWaitHandle GlobalEvent(string name, bool manual)
+    {
+        // SYSTEM full access; signed-in users may signal and wait (medium integrity label).
+        var security = new EventWaitHandleSecurity();
+        security.SetSecurityDescriptorSddlForm("D:(A;;GA;;;SY)(A;;0x100002;;;AU)S:(ML;;NW;;;ME)");
+        bool created;
+        return new EventWaitHandle(false, manual ? EventResetMode.ManualReset : EventResetMode.AutoReset, name, out created, security);
+    }
     private Thread worker;
     private readonly ManualResetEvent stop = new ManualResetEvent(false);
 
@@ -37,7 +66,16 @@ internal sealed class TouchBarService : ServiceBase
             TouchBarHost h = host;
             if (h != null) h.Reconnect();
             PowerLimitsService p = powerLimits;
-            if (p != null) ThreadPool.QueueUserWorkItem(delegate { p.Reapply(); });
+            if (p != null)
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    // Firmware can rewrite the limits a little after wake: apply now and twice more.
+                    foreach (int wait in new[] { 0, 5000, 30000 })
+                    {
+                        if (stop.WaitOne(wait)) return;
+                        try { p.Reapply(); } catch (Exception ex) { TouchBarLog.Write("Resume reapply: " + ex.Message); }
+                    }
+                });
         }
         return true;
     }
@@ -45,9 +83,15 @@ internal sealed class TouchBarService : ServiceBase
     private void Run()
     {
         TouchBarLog.Write("Service started.");
+        // Start the Macs Fan Control SMC driver (demand-start) so fans and charge limit work without admin.
+        try { using (var smc = new ServiceController("AppleSMC")) if (smc.Status == ServiceControllerStatus.Stopped) smc.Start(); }
+        catch (Exception) { }
         try { powerLimits = PowerLimitsService.Start(); }
         catch (Exception ex) { TouchBarLog.Write("Power limits unavailable: " + ex.Message); }
-        while (!stop.WaitOne(250))
+        try { wanted = GlobalEvent(WantedName, false); released = GlobalEvent(ReleasedName, true); released.Set(); }
+        catch (Exception ex) { TouchBarLog.Write("Handover events unavailable: " + ex.Message); }
+        var waits = wanted != null ? new WaitHandle[] { stop, wanted } : new WaitHandle[] { stop };
+        while (WaitHandle.WaitAny(waits, 1000) != 0)
         {
             try
             {
@@ -58,16 +102,21 @@ internal sealed class TouchBarService : ServiceBase
                 host.Dispose();
                 host = null;
             }
-            else if (!userActive && host == null)
+            if (host == null && released != null) released.Set();   // port is free: the user app may connect
+            if (!userActive && host == null)
             {
                 TouchBarLog.Write("Service: showing the default layout.");
+                if (released != null) released.Reset();
                 host = TouchBarHost.Start(TouchBarLayout.Default());
+                if (host == null && released != null) released.Set();
             }
             }
             catch (Exception ex) { TouchBarLog.Write("Service loop: " + ex.Message); }   // never take the power pipe down with it
         }
         if (host != null) host.Dispose();
         host = null;
+        if (released != null) { released.Set(); released.Dispose(); }
+        if (wanted != null) wanted.Dispose();
         if (powerLimits != null) powerLimits.Dispose();
     }
 

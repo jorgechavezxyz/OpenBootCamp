@@ -534,10 +534,13 @@ internal static class TouchBarRenderer
         {
             // The whole key takes the logo's own background, with the turtle filling its height.
             Theme.FillRound(g, LogoBackground, key, Math.Min(key.Height * 0.16f, 8));
-            float s = key.Height * 1.15f;
+            // As big as fits, keeping a 2 px gap from the key edge.
+            float pad = 2, boxW = key.Width - 2 * pad, boxH = key.Height - 2 * pad;
+            float scale = Math.Min(boxW / Turtle.Width, boxH / Turtle.Height);
+            float tw = Turtle.Width * scale, th = Turtle.Height * scale;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.SetClip(key);
-            lock (Turtle) g.DrawImage(Turtle, key.Left + (key.Width - s) / 2, key.Top + (key.Height - s) / 2, s, s);
+            lock (Turtle) g.DrawImage(Turtle, key.Left + (key.Width - tw) / 2, key.Top + (key.Height - th) / 2, tw, th);
             g.ResetClip();
             return;
         }

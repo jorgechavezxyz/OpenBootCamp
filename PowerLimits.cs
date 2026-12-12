@@ -168,11 +168,11 @@ internal sealed class PowerLimitsService : IDisposable
     private void Sample()
     {
         ulong last = 0; DateTime lastTime = DateTime.MinValue; int tick = 0;
-        while (!stop.WaitOne(1000))
+        while (!stop.WaitOne(5000))
         {
             lock (gate)
             {
-                if (driver == null) { if (++tick % 30 == 0) { Open(); } continue; }
+                if (driver == null) { if (++tick % 6 == 0) { Open(); } continue; }
                 try
                 {
                     ulong e = ReadMsr(0x611) & 0xFFFFFFFF;
@@ -184,7 +184,7 @@ internal sealed class PowerLimitsService : IDisposable
                     }
                     last = e; lastTime = now;
                     // Re-assert the wanted limits every 10 s in case firmware or another tool changed them.
-                    if (++tick % 10 == 0 && wanted1 > 0)
+                    if (++tick % 2 == 0 && wanted1 > 0)
                     {
                         PowerState s = Snapshot();
                         if (Math.Abs(s.Pl1 - wanted1) > 0.2 || Math.Abs(s.Pl2 - wanted2) > 0.2) Write(wanted1, wanted2);

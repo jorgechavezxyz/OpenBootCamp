@@ -71,10 +71,17 @@ internal sealed class TouchBarHost : IDisposable
             mutex.Dispose();
             return null;
         }
-        var result = new TouchBarHost(layout.Clone(), mutex);
+        Mutex user = null;
         if (Process.GetCurrentProcess().SessionId != 0)
-            try { result.userOwnership = new Mutex(true, TouchBarService.UserMutex); }
+        {
+            // Handover: claim the bar, ask the service to let go, and wait until it confirms the
+            // port is free, so the two never drive the Touch Bar at the same time.
+            try { user = new Mutex(true, TouchBarService.UserMutex); }
             catch (Exception ex) { TouchBarLog.Write("Could not signal the Touch Bar service: " + ex.Message); }
+            TouchBarService.WaitForRelease(7000);
+        }
+        var result = new TouchBarHost(layout.Clone(), mutex);
+        result.userOwnership = user;
         return result;
     }
 

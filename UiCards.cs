@@ -137,6 +137,87 @@ internal static class TurtleMask
                 int a = (int)(Math.Max(0, Math.Min(1, v)) * c.A);
                 mask.SetPixel(x, y, Color.FromArgb(a, 255, 255, 255));
             }
-        return mask;
+        // Crop to the turtle itself so it can be scaled to fill the key.
+        int left = mask.Width, top = mask.Height, right = -1, bottom = -1;
+        for (int y = 0; y < mask.Height; y++)
+            for (int x = 0; x < mask.Width; x++)
+                if (mask.GetPixel(x, y).A > 8)
+                {
+                    if (x < left) left = x; if (x > right) right = x;
+                    if (y < top) top = y; if (y > bottom) bottom = y;
+                }
+        if (right < left) return mask;
+        Bitmap cropped = mask.Clone(new Rectangle(left, top, right - left + 1, bottom - top + 1), mask.PixelFormat);
+        mask.Dispose();
+        return cropped;
+    }
+}
+
+internal sealed partial class ControlPanel
+{
+    private void RestartInMacOS()
+    {
+        if (MessageBox.Show(this, "Restart into macOS now?\n\nSave your work first. The Mac starts macOS once; Windows stays the default startup disk.",
+                "Restart in macOS", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        try
+        {
+            using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, "--restart-macos")
+                { UseShellExecute = true, Verb = "runas" })) { }
+        }
+        catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode != 1223) status.Text = ex.Message; }   // 1223 = UAC canceled
+    }
+}
+
+internal sealed partial class ControlPanel
+{
+    // Tools → Status: one line per feature, saying whether it works and, if not, why.
+    private string BuildStatus()
+    {
+        var s = new System.Text.StringBuilder();
+        Action<bool, string, string> line = (ok, name, detail) =>
+            s.AppendLine((ok ? "  OK   " : "  --   ") + name.PadRight(18) + detail);
+        s.AppendLine("openbootcamp " + Application.ProductVersion + " on " + FriendlyModel(model));
+        s.AppendLine();
+        line(coolingSupported, "Mac model", coolingSupported ? "MacBook Pro 15,2: all features supported" : "Fan, power and charge features target the MacBook Pro 15,2");
+
+        bool service = false;
+        try { using (var sc = new System.ServiceProcess.ServiceController(TouchBarService.Name)) service = sc.Status == System.ServiceProcess.ServiceControllerStatus.Running; }
+        catch (Exception) { }
+        line(service, "Background service", service ? "running" : "not running: power limits, charge limit and lock-screen Touch Bar need it");
+
+        PowerState p = PowerClient.Get();
+        line(p.Available, "CPU power limits", p.Available
+            ? "sustained " + p.Pl1.ToString("0") + " W, burst " + p.Pl2.ToString("0") + " W" + (p.Watts >= 0 ? ", drawing " + p.Watts.ToString("0.0") + " W now" : "")
+            : (p.Error ?? "unavailable"));
+
+        bool mfc = MfcSmc.Available();
+        bool pawn = !CoolingHardware.DriverMissing() && CoolingHardware.FindModule() != null;
+        line(mfc || pawn, "Fan driver", mfc ? "Macs Fan Control SMC driver (no administrator rights needed)"
+            : pawn ? "PawnIO (reading fans needs administrator rights)" : "none: install Macs Fan Control 1.5.16 from the installer, or set up PawnIO");
+        if (mfc || pawn)
+        {
+            try
+            {
+                CoolingReading r = CoolingHardware.ReadCooling();
+                line(true, "Fans", r.Speeds[0].ToString("N0") + " / " + r.Speeds[1].ToString("N0") + " RPM"
+                    + (r.Temperature.HasValue ? ", CPU " + r.Temperature.Value.ToString("N0") + " °C" : ""));
+                foreach (string detail in CoolingHardware.ReadFanDetails().Split('\n'))
+                    if (detail.Trim().Length > 0) s.AppendLine("                         " + detail.Trim());
+            }
+            catch (Exception ex) { line(false, "Fans", ex.Message); }
+        }
+
+        if (!ChargeLimit.DriverInstalled()) line(false, "Charge limit", "needs the Macs Fan Control driver");
+        else
+            try { line(true, "Charge limit", PowerClient.Charge(0) + " %"); }
+            catch (Exception ex) { line(false, "Charge limit", ex.Message); }
+
+        line(touchBarPath != null, "Touch Bar display", touchBarPath != null ? "Windows drivers (custom layouts)" : "Apple driver: custom layouts need Touch Bar setup");
+        if (touchBarHost != null) line(true, "Touch Bar", touchBarHost.Status + (touchBarHost.FnSupported ? " Fn key tracked." : " Fn key not reported."));
+
+        MacBoot.Target mac = MacBoot.Find();
+        line(mac != null, "macOS", mac != null ? "found on partition " + mac.Number + ": Restart in macOS available" : "not installed");
+        return s.ToString();
     }
 }
