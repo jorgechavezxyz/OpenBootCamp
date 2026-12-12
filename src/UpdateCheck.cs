@@ -4,7 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
-// Manual update check: runs only when the user presses "Check for updates". Reads the latest
+// Update check: once quietly at startup (notification only) and when the user presses "Check for updates". Reads the latest
 // release from GitHub's public API; sends nothing about this PC beyond a normal HTTPS request.
 internal static class UpdateCheck
 {

@@ -301,6 +301,39 @@ internal sealed partial class ControlPanel
 }
 internal sealed partial class ControlPanel
 {
+    // Once per app start (so at sign-in), a quiet look for a newer release. It only shows a
+    // notification; installing still goes through "Check for updates", where the user confirms.
+    private void CheckForUpdatesQuietly()
+    {
+        var thread = new System.Threading.Thread(() =>
+        {
+            System.Threading.Thread.Sleep(60000);   // let sign-in and the network settle
+            for (int attempt = 0; attempt < 3 && !quitting; attempt++)
+            {
+                UpdateCheck.Result r = UpdateCheck.Run();
+                if (r.Error == null)
+                {
+                    if (!r.Newer) return;
+                    try
+                    {
+                        BeginInvoke((Action)delegate
+                        {
+                            if (trayIcon != null)
+                                trayIcon.ShowBalloonTip(15000, "openbootcamp " + r.Latest.ToString(3) + " is available",
+                                    "You have " + UpdateCheck.Current.ToString(3) + ". Open openbootcamp and choose Check for updates to install it.",
+                                    ToolTipIcon.Info);
+                        });
+                    }
+                    catch (InvalidOperationException) { }   // window closed
+                    return;
+                }
+                TouchBarLog.Write("Update check at startup: " + r.Error);
+                System.Threading.Thread.Sleep(10 * 60000);   // offline or rate-limited: try again later
+            }
+        }) { IsBackground = true, Name = "Update check at startup", Priority = System.Threading.ThreadPriority.BelowNormal };
+        thread.Start();
+    }
+
     // Shows a notification when the service has restarted a failed Wi-Fi adapter.
     private void ListenForWifiRecovery()
     {

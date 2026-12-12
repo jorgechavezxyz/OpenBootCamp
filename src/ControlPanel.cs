@@ -501,7 +501,7 @@ internal sealed partial class ControlPanel : Form
 
         y += 34 + 10;
 
-        // Check for updates: only when pressed; never automatic.
+        // Check for updates: installs only when pressed. A quiet check at startup just notifies.
         var updates = Place(body, SmallButton("\uE895", "Check for updates"), M, y, W, 34);
         updates.Enabled = !preview;
         updates.Click += async delegate
@@ -1158,6 +1158,7 @@ internal sealed partial class ControlPanel : Form
             if (e.Button == MouseButtons.Left)
                 OpenFromTray();
         };
+        trayIcon.BalloonTipClicked += delegate { OpenFromTray(); };
     }
 
     private void OpenFromTray()

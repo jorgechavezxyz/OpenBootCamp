@@ -91,7 +91,7 @@ Download `openbootcamp-setup-0.4.5.exe` from the [v0.4.5 pre-release](../../rele
 - installs PawnIO for CPU power limits;
 - optionally starts openbootcamp when you sign in.
 
-Installing over an earlier version keeps your settings, layouts and drivers. In the app, **Check for updates** downloads and verifies new releases.
+Installing over an earlier version keeps your settings, layouts and drivers. When openbootcamp starts it quietly checks for a newer release and shows a notification if there is one; in the app, **Check for updates** downloads, verifies and installs it.
 
 ## Build
 
