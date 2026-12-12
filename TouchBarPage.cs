@@ -261,6 +261,8 @@ internal sealed partial class ControlPanel
     {
         LoadTouchBarProfile();
         if (preview || touchBarHost != null || touchBarStarting) return;
+        MacModel mac = MacModels.Current;
+        if (mac.Fans >= 0 && (!mac.TouchBar || !mac.T2)) return;   // no Touch Bar, or a T1 one we can't drive
         TouchBarLayout layout = touchBarLayout;
         int generation = touchBarGeneration;
         touchBarStarting = true;

@@ -179,12 +179,17 @@ internal static partial class CoolingHardware
             for (int fan = 0; fan < count; fan++) { curves[fan] = new int[CurveTemperatures.Length]; for (int i = 0; i < curves[fan].Length; i++) curves[fan][i] = 100; }
         }
         Func<int, int[]> curveFor = fan => curves[Math.Min(fan, curves.Length - 1)];   // extra fans follow the last curve
+        // At or above the cutoff, or with no readable sensor, a fan runs at its maximum (never back to automatic).
+        Func<int, double?, float> targetFor = (fan, t) => max || !t.HasValue || t.Value >= CurveCutoff
+            ? (float)maximums[fan] : CurveTarget(curveFor(fan), t.Value, minimums[fan], maximums[fan], automaticTargets[fan]);
         if (curves != null)
         {
             ValidateCurves(curves);
-            double temperature = GetCurveTemperature(handle);
+            double? temperature = GetCurveTemperature(handle);
+            if (!temperature.HasValue && !max)
+                throw new IOException("No CPU temperature sensor reported a usable value, so a curve can't be followed. Max still works.");
             for (int fan = 0; fan < count; fan++)
-                targets[fan] = CurveTarget(curveFor(fan), temperature, minimums[fan], maximums[fan], automaticTargets[fan]);
+                targets[fan] = targetFor(fan, temperature);
         }
 
         int touched = 0;
@@ -206,7 +211,7 @@ internal static partial class CoolingHardware
             progress("Targets confirmed: " + Rpm(targets) + ".");
             while (PauseAndWait(handle, stop))
                 {
-                    double temperature = GetCurveTemperature(handle);
+                    double? temperature = GetCurveTemperature(handle);
                     var actual = new double[count];
                     for (int fan = 0; fan < count; fan++)
                     {
@@ -217,7 +222,7 @@ internal static partial class CoolingHardware
                         lowReadings[fan] = actual[fan] < minimums[fan] / 2 ? lowReadings[fan] + 1 : 0;
                         if (started.Elapsed.TotalSeconds > 15 && lowReadings[fan] >= 3)
                             throw new IOException("Fan " + (fan + 1) + " fell below half its minimum RPM.");
-                        float target = CurveTarget(curveFor(fan), temperature, minimums[fan], maximums[fan], automaticTargets[fan]);
+                        float target = targetFor(fan, temperature);
                         if (Math.Abs(ReadSpeed(handle, key + "Tg") - target) > 1)
                         {
                             stop.ThrowIfCancellationRequested();
@@ -226,7 +231,10 @@ internal static partial class CoolingHardware
                         }
                         targets[fan] = target;
                     }
-                    progress("CPU " + temperature.ToString("N1") + " °C · " + (count == 1 ? "Fan " : "Fans ") + Rpm(actual) + "."
+                    // Machine-readable reading first, so the window's RPM and temperature stay live.
+                    progress(ReadingTag + (temperature ?? Double.NaN).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " "
+                        + String.Join(" ", actual.Select(v => v.ToString("0", System.Globalization.CultureInfo.InvariantCulture))));
+                    progress((temperature.HasValue ? "CPU " + temperature.Value.ToString("N1") + " °C · " : "") +(count == 1 ? "Fan " : "Fans ") + Rpm(actual) + "."
                         + Environment.NewLine + (max ? "Max speed" : "Curve target" + (count == 1 ? " " : "s ")) + (max ? "" : Rpm(targets)) + (max ? " until you switch modes." : "."));
                 }
         }
@@ -235,7 +243,7 @@ internal static partial class CoolingHardware
         finally
         {
             if (touched > 0)
-                try { handle.Resume(); } catch (Exception) { }   // closed if a pause was cut short
+                try { ResumePatiently(handle, 15000); } catch (Exception) { }   // closed if a pause was cut short
             for (int fan = 0; fan < touched; fan++)
             {
                 string error = RestoreFanAuto(handle, fan);
@@ -250,13 +258,37 @@ internal static partial class CoolingHardware
         return touched == 0 ? "Manual control canceled." : "Apple automatic fan control restored.";
     }
 
+    // Progress line carrying "temperature rpm1 rpm2 …" (invariant culture) for the UI, not for display.
+    internal const string ReadingTag = "reading:";
+
+    internal static CoolingReading ParseReading(string message)
+    {
+        string[] p = message.Substring(ReadingTag.Length).Split(' ');
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var speeds = new double[p.Length - 1];
+        for (int i = 1; i < p.Length; i++) speeds[i - 1] = Double.Parse(p[i], inv);
+        double t = Double.Parse(p[0], inv);
+        return new CoolingReading(speeds, Double.IsNaN(t) ? (double?)null : t, "CPU");
+    }
+
     // Waits 2 s with the SMC handle closed; false when control was cancelled.
     private static bool PauseAndWait(Smc handle, System.Threading.CancellationToken stop)
     {
         handle.Pause();
         bool cancelled = stop.WaitHandle.WaitOne(2000);
-        handle.Resume();
+        ResumePatiently(handle, 10000);
         return !cancelled;
+    }
+
+    // Another user of the driver (Macs Fan Control, a charge-limit write) may hold it for a while.
+    private static void ResumePatiently(Smc handle, int milliseconds)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try { handle.Resume(); return; }
+            catch (IOException) { if (clock.ElapsedMilliseconds > milliseconds) throw; }
+        }
     }
 
     private static string Rpm<T>(T[] values) where T : IConvertible
@@ -283,19 +315,16 @@ internal static partial class CoolingHardware
     }
 
     // CPU temperature sensors, most direct first; models differ in which ones they have.
-    internal static readonly string[] CpuSensors = { "TCXC", "TC0P", "TC0D", "TC0E", "TC0F", "TC0H", "TCAD" };
+    internal static readonly string[] CpuSensors = { "TCXC", "TC0P", "TC0D", "TC0E", "TC0F", "TC0H", "TCAD", "TC1C", "TC2C", "TC0C" };
 
-    private static double GetCurveTemperature(Smc handle)
+    private static double? GetCurveTemperature(Smc handle)
     {
         foreach (string key in CpuSensors)
         {
             double? temperature = ReadTemperature(handle, key);
-            if (!temperature.HasValue) continue;
-            if (temperature.Value >= CurveCutoff)
-                throw new IOException("CPU temperature reached the " + CurveCutoff + " °C cutoff.");
-            return temperature.Value;
+            if (temperature.HasValue) return temperature.Value;
         }
-        throw new IOException("No CPU temperature sensor reported a usable value.");
+        return null;
     }
 
     internal static float CurveTarget(int[] curve, double temperature, double minimum, double maximum, double automaticTarget)

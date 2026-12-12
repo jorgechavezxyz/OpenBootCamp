@@ -80,7 +80,7 @@ internal sealed class TouchBarHost : IDisposable
         {
             // Handover: claim the bar, ask the service to let go, and wait until it confirms the
             // port is free, so the two never drive the Touch Bar at the same time.
-            try { user = new Mutex(true, TouchBarService.UserMutex); }
+            try { user = new Mutex(false, TouchBarService.UserMutex); }   // existence is the signal; never owned by a thread
             catch (Exception ex) { TouchBarLog.Write("Could not signal the Touch Bar service: " + ex.Message); }
             TouchBarService.WaitForRelease(7000);
         }

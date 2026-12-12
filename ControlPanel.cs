@@ -352,6 +352,7 @@ internal sealed partial class ControlPanel : Form
         y = EndCard(perf, cy);
 
         // ── Fans
+        int fansTop = y;
         Card fans = NewCard(body, y);
         cy = P - 2;
         fanHeader = Place(fans, SmallHeader("", "Fans: Auto"), P, cy, IW, 26);
@@ -374,6 +375,7 @@ internal sealed partial class ControlPanel : Form
         curves.Click += delegate { ShowFansAndPower(); };
         cy += 30;
         y = EndCard(fans, cy);
+        if (MacModels.Current.Fans == 0 && !preview) { fans.Visible = false; y = fansTop; }   // 12-inch MacBook: fanless
 
         // ── Touch Bar
         Card touch = NewCard(body, y);
@@ -399,7 +401,7 @@ internal sealed partial class ControlPanel : Form
             touchSlider.Enabled = false;
         }
         else if (knownModel && !mac.T2)
-            touchSetup.Unavailable = "Custom Touch Bar layouts need a 2018 or later MacBook Pro (T2 chip). This Mac's Touch Bar uses the older T1 chip.";
+            customize.Unavailable = touchSetup.Unavailable = "Custom Touch Bar layouts need a 2018 or later MacBook Pro (T2 chip). This Mac's Touch Bar uses the older T1 chip.";
         cy += 32;
         y = EndCard(touch, cy);
 
@@ -764,7 +766,9 @@ internal sealed partial class ControlPanel : Form
         for (int i = 0; i < 50 && readingFans && fanControlStop == null; i++) await Task.Delay(100);
         if (!coolingReady || readingFans)
         {
-            fanStatus.Text = coolingSupported ? "Set up cooling before switching fan modes." : "Fan control needs an Intel Mac.";
+            fanStatus.Text = !coolingSupported ? "Fan control needs an Intel Mac."
+                : System.Diagnostics.Process.GetProcessesByName("MacsFanControl").Length > 0 ? "Macs Fan Control is using the fans. Quit it to control them here."
+                : MfcSmc.Available() ? "The fans are still being read. Try again in a moment." : "Set up cooling before switching fan modes.";
             return;
         }
         await RunFanControl(mode == 2);
@@ -795,8 +799,14 @@ internal sealed partial class ControlPanel : Form
             {
                 IProgress<string> progress = new Progress<string>(message =>
                 {
-                    if (!fanStatus.IsDisposed && !stop.IsCancellationRequested && fanControlStop == stop)
-                        fanStatus.Text = message;
+                    if (fanStatus.IsDisposed || stop.IsCancellationRequested || fanControlStop != stop) return;
+                    if (message.StartsWith(CoolingHardware.ReadingTag, StringComparison.Ordinal))
+                    {
+                        try { lastCoolingReading = CoolingHardware.ParseReading(message); UpdateCoolingUi(); UpdateHero(); }
+                        catch (FormatException) { }
+                        return;
+                    }
+                    fanStatus.Text = message;
                 });
                 string result = await Task.Run(() => FanBoostWorker.Start(stop.Token, progress.Report, selectedCurves));
                 if (!fanStatus.IsDisposed)

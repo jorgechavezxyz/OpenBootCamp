@@ -275,7 +275,8 @@ internal sealed partial class ControlPanel
         s.AppendLine("openbootcamp " + Application.ProductVersion + " on " + FriendlyModel(model));
         foreach (string[] r in rows)
             s.AppendLine((r[0] == "1" ? "OK  " : "--  ") + r[1].PadRight(20) + r[2]);
-        try
+        if (fanControlStop != null) s.AppendLine("Fan details skipped: fan control is running.");
+        else try
         {
             foreach (string detail in CoolingHardware.ReadFanDetails().Split('\n'))
                 if (detail.Trim().Length > 0) s.AppendLine("    " + detail.Trim());

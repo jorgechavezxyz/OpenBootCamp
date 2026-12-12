@@ -306,6 +306,7 @@ internal sealed class PowerLimitsService : IDisposable
             }
             catch (Exception ex) { return "error " + ex.Message.Replace('\n', ' '); }
         }
+        if (stop.WaitOne(0)) return "error The service is stopping.";
         if (p[0] == "charge")
         {
             try

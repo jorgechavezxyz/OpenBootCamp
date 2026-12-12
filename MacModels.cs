@@ -29,7 +29,7 @@ internal sealed class CpuClass
     internal static readonly CpuClass Y10 = new CpuClass { Name = "Y-series", Tdp = 10 };   // Ice Lake NG4/NG7
     internal static readonly CpuClass U15 = new CpuClass { Name = "U-series", Tdp = 15 };
     internal static readonly CpuClass U17 = new CpuClass { Name = "U-series", Tdp = 17 };   // Ivy Bridge ULV
-    internal static readonly CpuClass M35 = new CpuClass { Name = "mobile", Tdp = 35 };     // dual-core mobile (2012â€“13)
+    internal static readonly CpuClass M35 = new CpuClass { Name = "mobile", Tdp = 35 };     // dual-core mobile (2012–13)
     internal static readonly CpuClass U28 = new CpuClass { Name = "U-series", Tdp = 28 };
     internal static readonly CpuClass H45 = new CpuClass { Name = "H-series", Tdp = 45 };
     internal static readonly CpuClass H47 = new CpuClass { Name = "H-series", Tdp = 47 };   // Haswell/Broadwell HQ
@@ -75,7 +75,7 @@ internal static class MacModels
         // MBP 15 2018 i9-8950HK: ~90 W at the start, 47–52 W sustained. (i7-8850H: 37.5 W in the Cinebench loop.)
         Add("MacBookPro15,1", "MacBook Pro (15-inch, 2018–2019)", 2, true, true, true, CpuClass.H45, true)
             .Measured(47, 90, Nbc + "Apple-MacBook-Pro-15-2018-2-9-GHz-i9-Vega-20-Laptop-Review.423029.0.html");
-        Add("MacBookPro15,3", "MacBook Pro (15-inch, Vega graphics, 2018â€“2019)", 2, true, true, true, CpuClass.H45, true)
+        Add("MacBookPro15,3", "MacBook Pro (15-inch, Vega graphics, 2018–2019)", 2, true, true, true, CpuClass.H45, true)
             .Measured(47, 90, Nbc + "Apple-MacBook-Pro-15-2018-2-9-GHz-i9-Vega-20-Laptop-Review.423029.0.html");
         // MBP 13 2018 i5-8259U: 48–49 W for ~5 s, then 20–40 W (31 W steady in Windows).
         Add("MacBookPro15,2", "MacBook Pro (13-inch, 2018–2019, four Thunderbolt 3 ports)", 2, true, true, true, CpuClass.U28, true)
@@ -132,7 +132,7 @@ internal static class MacModels
         Add("MacBookAir7,2", "MacBook Air (13-inch, 2015–2017)", 1, false, false, true, CpuClass.U15, false)
             .Measured(21, 22, Nbc + "Apple-MacBook-Air-13-2015-Notebook-Review.144375.0.html");
         Add("MacBookAir7,1", "MacBook Air (11-inch, 2015)", 1, false, false, true, CpuClass.U15, false);
-        // 2012â€“2014 Intel Macs (rated TDP class; the CPU's own rating from MSR 0x614 refines it).
+        // 2012–2014 Intel Macs (rated TDP class; the CPU's own rating from MSR 0x614 refines it).
         Add("MacBookAir5,1", "MacBook Air (11-inch, Mid 2012)", 1, false, false, true, CpuClass.U17, false);
         Add("MacBookAir5,2", "MacBook Air (13-inch, Mid 2012)", 1, false, false, true, CpuClass.U17, false);
         Add("MacBookAir6,1", "MacBook Air (11-inch, Mid 2013 / Early 2014)", 1, false, false, true, CpuClass.U15, false);
@@ -249,7 +249,7 @@ internal static class MacModels
             else
             {
                 p.MinPl1 = w(t * 0.5);
-                // Desktops: no big short-term headroom above a 65â€“205 W rating (Intel's PL2 is ~1.25x).
+                // Desktops: no big short-term headroom above a 65–205 W rating (Intel's PL2 is ~1.25x).
                 // Notebooks: up to 60 % over the rating, but at most 20 W over it (a 45 W 16-inch tops out near 65 W).
                 p.MaxPl1 = w(m.Laptop ? Math.Min(t * 1.6, t + 20) : t * 1.25);
                 p.MaxPl2 = w(t * (m.Laptop ? 2.2 : 1.6));

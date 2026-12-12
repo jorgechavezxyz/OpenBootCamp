@@ -35,13 +35,15 @@ internal static class MfcSmc
 {
     // The driver allows one open handle at a time: a second open while another reading is in
     // flight fails with "access denied", which still means the driver is there.
+    // Decided from the driver's service, so the check never takes the handle from a real user.
     internal static bool Available()
     {
-        SafeFileHandle h = CreateFile(@"\\.\APPLESMC", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
-        int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
-        bool present = !h.IsInvalid || error == 5;
-        h.Dispose();
-        return present;
+        try
+        {
+            using (var s = new System.ServiceProcess.ServiceController("AppleSMC"))
+                return s.Status == System.ServiceProcess.ServiceControllerStatus.Running;
+        }
+        catch (InvalidOperationException) { return false; }   // not installed
     }
 
     // Null when the driver isn't installed or running. Waits up to 1.5 s while another

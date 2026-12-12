@@ -59,7 +59,8 @@ internal static class ChargeLimit
         uint returned;
         if (!DeviceIoControl(h, 0x220000, Key, 4, output, 32, out returned, IntPtr.Zero) || returned < 1)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Reading the charge limit failed.");
-        return output[0];
+        // Older SMCs without a charge limit return 0 or garbage: treat anything outside 50–100 as "no limit set".
+        return output[0] >= Min && output[0] <= Max ? output[0] : Max;
     }
 
     internal static int Write(int percent)
@@ -73,7 +74,7 @@ internal static class ChargeLimit
             if (!DeviceIoControl(h, 0x220004, input, (uint)input.Length, output, 4, out returned, IntPtr.Zero))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Writing the charge limit failed.");
             int actual = ReadKey(h);
-            if (actual != percent) throw new InvalidOperationException("The SMC kept " + actual + " % instead of " + percent + " %.");
+            if (actual != percent) throw new InvalidOperationException("This Mac's SMC did not accept a charge limit (it kept " + actual + " %). Charge limits need a 2016 or later MacBook.");
             Save(percent);
             return actual;
         }

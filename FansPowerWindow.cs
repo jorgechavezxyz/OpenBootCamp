@@ -168,7 +168,7 @@ internal sealed partial class ControlPanel
             {
                 // Fans 3 and up follow the second curve: say so, and start with one curve for all.
                 link.Text = "Same curve for all fans";
-                fan2.Text = fan2.AccessibleName = "Fans 2â€“" + fanCount + " Profile, % / Â°C";
+                fan2.Text = fan2.AccessibleName = "Fans 2–" + fanCount + " Profile, % / °C";
                 link.Checked = true;
             }
 
