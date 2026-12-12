@@ -45,11 +45,16 @@ Source: "{#Out}\IntelMSR.bin"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install-mfc-hidden.ps1"; Flags: dontcopy
+Source: "install-apple-drivers.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "7zip\7z.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "7zip\7z.dll"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "7zip\License.txt"; DestDir: "{app}\tools"; DestName: "7-Zip-License.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 
 [Tasks]
+Name: "appledrivers"; Description: "Install missing Apple hardware drivers (Wi-Fi, keyboard, trackpad, audio, camera...). Downloads from Apple only if something is missing"
 Name: "touchbar"; Description: "Set up the Touch Bar with Windows' built-in drivers (custom layouts, Fn keys, lock screen)"
 Name: "pawnio"; Description: "Install PawnIO (signed driver for fan control and CPU power limits)"
 Name: "mfc"; Description: "Install the Macs Fan Control SMC driver (fan control without admin, battery charge limit)"; Flags: unchecked
@@ -188,6 +193,23 @@ begin
   RegWriteDWordValue(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver', 1);
 end;
 
+// Brigadier-style: finds this Mac's Boot Camp package in Apple's catalog, verifies it, and installs
+// only drivers for devices that have none. Does nothing (and downloads nothing) if all devices work.
+procedure InstallAppleDrivers;
+var
+  Code: Integer;
+begin
+  WizardForm.StatusLabel.Caption := 'Checking for missing Apple drivers (may download from Apple)...';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{app}\tools\install-apple-drivers.ps1') + '" -SevenZip "' + ExpandConstant('{app}\tools\7z.exe') + '"',
+    '', SW_SHOWMINNOACTIVE, ewWaitUntilTerminated, Code);
+  if Code = 2 then
+    MsgBox('Some Apple drivers are missing but could not be installed (for example, no internet connection).' + #13#10#13#10 +
+      'Connect with Ethernet or USB tethering, then run setup again. Details: ' + ExpandConstant('{commonappdata}\openbootcamp\apple-drivers.log'), mbInformation, MB_OK)
+  else if Code = 1 then
+    MsgBox('Some Apple drivers failed to install. Details: ' + ExpandConstant('{commonappdata}\openbootcamp\apple-drivers.log'), mbInformation, MB_OK);
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -224,6 +246,8 @@ begin
     Exec(ExpandConstant('{sys}\sc.exe'), 'stop T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
   if CurStep = ssPostInstall then
   begin
+    if WizardIsTaskSelected('appledrivers') then
+      InstallAppleDrivers;
     if WizardIsTaskSelected('pawnio') and FileExists(ExpandConstant('{tmp}\PawnIO_setup.exe')) then
       RunOrWarn(ExpandConstant('{tmp}\PawnIO_setup.exe'), '', 'The PawnIO installer', SW_SHOW);
     if WizardIsTaskSelected('mfc') and FileExists(ExpandConstant('{tmp}\macsfancontrol_setup.exe')) then

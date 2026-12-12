@@ -76,3 +76,8 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+7-Zip (7z.exe, 7z.dll), Copyright (C) 1999-2026 Igor Pavlov. GNU LGPL with the unRAR restriction;
+see tools\7-Zip-License.txt. Source: https://www.7-zip.org/. Used to unpack Apple's Boot Camp package.
+
+Boot Camp drivers are not included. They are downloaded from Apple's servers at install time,
+only for this Mac, and remain subject to Apple's Boot Camp software license.
