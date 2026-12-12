@@ -1,12 +1,12 @@
 # OpenBootCamp roadmap
 
-The current public build is the [v0.3.0 pre-release](https://github.com/jorgechavezxyz/OpenBootCamp/releases/tag/v0.3.0). The reference Mac is the 2018 13-inch MacBook Pro (MacBookPro15,2 / A1989). Support on other Intel Macs is preliminary and depends on the hardware and installed drivers.
+The current public build is the [v0.4.0 pre-release](https://github.com/jorgechavezxyz/OpenBootCamp/releases/tag/v0.4.0). The reference Mac is the 2018 13-inch MacBook Pro (MacBookPro15,2 / A1989). Support on other Intel Macs is preliminary and depends on the hardware and installed drivers.
 
 See the [README](../README.md#features) for the app overview and the [hardware checklist](TESTING.md) for model-specific testing.
 
 ## Released capabilities and next checks
 
-| Area | In v0.3.0 | Next work |
+| Area | In v0.4.0 | Next work |
 | --- | --- | --- |
 | App and Tools | Tray app, redesigned Tools window, system check and copyable support report. Hardware-specific cards adapt to the model. | Validate UI scaling and per-model capability detection. |
 | Fans | Auto, Max and Curve on supported hardware. Live readings in Max and Curve. Max can work without a recognized CPU sensor. Curve requests full speed at 95 °C. | Validate fan recovery across sleep, hibernate, sign-out and shutdown on additional models. |

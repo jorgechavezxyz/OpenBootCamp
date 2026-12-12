@@ -463,6 +463,37 @@ internal sealed partial class ControlPanel : Form
         macos.Click += delegate { RestartInMacOS(); };
         y += 34 + 10;
 
+        // Check for updates: only when pressed; never automatic.
+        var updates = Place(body, SmallButton("\uE895", "Check for updates"), M, y, W, 34);
+        updates.Enabled = !preview;
+        updates.Click += async delegate
+        {
+            if (updates.Text != "Check for updates") return;   // a check is already running
+            updates.Text = "Checking for updates\u2026";
+            updates.Invalidate();
+            UpdateCheck.Result r;
+            try { r = await System.Threading.Tasks.Task.Run(() => UpdateCheck.Run()); }
+            finally { if (!updates.IsDisposed) { updates.Text = "Check for updates"; updates.Invalidate(); } }
+            if (IsDisposed) return;
+            string current = UpdateCheck.Current.ToString(3);
+            if (r.Error != null)
+                MessageBox.Show(this, r.Error, "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else if (!r.Newer)
+                MessageBox.Show(this, "You have the latest version (" + current + ").", "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else if (r.SetupUrl == null)
+            {
+                // No installer with a checksum to verify: offer the release page instead.
+                if (MessageBox.Show(this, "openbootcamp " + r.Latest.ToString(3) + " is available. You have " + current + ".\n\nOpen the download page?",
+                    "Check for updates", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    OpenAsUser(r.Page);
+            }
+            else if (MessageBox.Show(this, "openbootcamp " + r.Latest.ToString(3) + " is available. You have " + current + ".\n\n"
+                + "Download and install it now? openbootcamp will close while the installer runs.",
+                "Check for updates", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                await InstallUpdate(updates, r);
+        };
+        y += 34 + 10;
+
         status = Place(body, new Caption("", 8.5f, Theme.Muted), M + 4, y - 2, W - 8, 30);
         status.TextAlign = ContentAlignment.TopLeft;
         y += 30;
@@ -1010,6 +1041,46 @@ internal sealed partial class ControlPanel : Form
             status.Text = enabled ? "openbootcamp will start in the tray when you sign in." : "openbootcamp will no longer start on login.";
         }
         catch (Exception ex) { status.Text = ex.Message; }
+    }
+
+    // Downloads and checks the installer, then runs it and closes openbootcamp so it can be replaced.
+    private async System.Threading.Tasks.Task InstallUpdate(FlatButton button, UpdateCheck.Result r)
+    {
+        string file;
+        button.Text = "Downloading update\u2026";
+        button.Invalidate();
+        try
+        {
+            file = await System.Threading.Tasks.Task.Run(() => UpdateCheck.Download(r, pct =>
+            {
+                if (pct < 0 || button.IsDisposed) return;
+                try { button.BeginInvoke((Action)delegate { button.Text = "Downloading update\u2026 " + pct + "%"; button.Invalidate(); }); }
+                catch (InvalidOperationException) { }
+            }));
+        }
+        catch (Exception ex)
+        {
+            if (!button.IsDisposed) { button.Text = "Check for updates"; button.Invalidate(); }
+            if (MessageBox.Show(this, "The update couldn't be downloaded: " + ex.Message + "\n\nOpen the download page instead?",
+                "Check for updates", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                OpenAsUser(r.Page);
+            return;
+        }
+        if (!button.IsDisposed) { button.Text = "Check for updates"; button.Invalidate(); }
+        try { using (Process.Start(new ProcessStartInfo(file) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(file) })) { } }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "The installer couldn't start: " + ex.Message, "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        Quit();
+    }
+
+    // Through Explorer, so the browser opens as the signed-in user rather than elevated.
+    private void OpenAsUser(string url)
+    {
+        try { using (Process.Start(new ProcessStartInfo("explorer.exe", "\"" + url + "\"") { UseShellExecute = false })) { } }
+        catch (Exception ex) { MessageBox.Show(this, "Couldn't open the browser: " + ex.Message + "\n\n" + url, "Check for updates"); }
     }
 
     private void ShowAbout()
