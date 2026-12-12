@@ -164,7 +164,13 @@ internal sealed partial class ControlPanel
                 fan2.Visible = link.Visible = false;
                 link.Checked = true;
             }
-            else if (fanCount > 2) link.Text = "Same curve for all fans";
+            else if (fanCount > 2)
+            {
+                // Fans 3 and up follow the second curve: say so, and start with one curve for all.
+                link.Text = "Same curve for all fans";
+                fan2.Text = fan2.AccessibleName = "Fans 2â€“" + fanCount + " Profile, % / Â°C";
+                link.Checked = true;
+            }
 
             var defaults = Place(dialog, new FlatButton("", "Factory Defaults"), L, 566, LW, 40);
             var status = Place(dialog, new Caption("", 9.5f, Theme.Muted), R, 570, RW - 250, 36);

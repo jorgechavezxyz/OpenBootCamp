@@ -28,11 +28,16 @@ internal sealed class CpuClass
     internal static readonly CpuClass Y7 = new CpuClass { Name = "Y-series", Tdp = 7 };     // i5-8210Y
     internal static readonly CpuClass Y10 = new CpuClass { Name = "Y-series", Tdp = 10 };   // Ice Lake NG4/NG7
     internal static readonly CpuClass U15 = new CpuClass { Name = "U-series", Tdp = 15 };
+    internal static readonly CpuClass U17 = new CpuClass { Name = "U-series", Tdp = 17 };   // Ivy Bridge ULV
+    internal static readonly CpuClass M35 = new CpuClass { Name = "mobile", Tdp = 35 };     // dual-core mobile (2012â€“13)
     internal static readonly CpuClass U28 = new CpuClass { Name = "U-series", Tdp = 28 };
     internal static readonly CpuClass H45 = new CpuClass { Name = "H-series", Tdp = 45 };
     internal static readonly CpuClass H47 = new CpuClass { Name = "H-series", Tdp = 47 };   // Haswell/Broadwell HQ
     internal static readonly CpuClass S65 = new CpuClass { Name = "desktop", Tdp = 65 };
+    internal static readonly CpuClass S77 = new CpuClass { Name = "desktop", Tdp = 77 };
+    internal static readonly CpuClass S84 = new CpuClass { Name = "desktop", Tdp = 84 };
     internal static readonly CpuClass S125 = new CpuClass { Name = "desktop", Tdp = 125 };
+    internal static readonly CpuClass E130 = new CpuClass { Name = "Xeon E5", Tdp = 130 };
     internal static readonly CpuClass W140 = new CpuClass { Name = "Xeon W", Tdp = 140 };
     internal static readonly CpuClass W205 = new CpuClass { Name = "Xeon W", Tdp = 205 };
 }
@@ -70,7 +75,7 @@ internal static class MacModels
         // MBP 15 2018 i9-8950HK: ~90 W at the start, 47–52 W sustained. (i7-8850H: 37.5 W in the Cinebench loop.)
         Add("MacBookPro15,1", "MacBook Pro (15-inch, 2018–2019)", 2, true, true, true, CpuClass.H45, true)
             .Measured(47, 90, Nbc + "Apple-MacBook-Pro-15-2018-2-9-GHz-i9-Vega-20-Laptop-Review.423029.0.html");
-        Add("MacBookPro15,3", "MacBook Pro (15-inch, Vega graphics, 2018)", 2, true, true, true, CpuClass.H45, true)
+        Add("MacBookPro15,3", "MacBook Pro (15-inch, Vega graphics, 2018â€“2019)", 2, true, true, true, CpuClass.H45, true)
             .Measured(47, 90, Nbc + "Apple-MacBook-Pro-15-2018-2-9-GHz-i9-Vega-20-Laptop-Review.423029.0.html");
         // MBP 13 2018 i5-8259U: 48–49 W for ~5 s, then 20–40 W (31 W steady in Windows).
         Add("MacBookPro15,2", "MacBook Pro (13-inch, 2018–2019, four Thunderbolt 3 ports)", 2, true, true, true, CpuClass.U28, true)
@@ -127,6 +132,37 @@ internal static class MacModels
         Add("MacBookAir7,2", "MacBook Air (13-inch, 2015–2017)", 1, false, false, true, CpuClass.U15, false)
             .Measured(21, 22, Nbc + "Apple-MacBook-Air-13-2015-Notebook-Review.144375.0.html");
         Add("MacBookAir7,1", "MacBook Air (11-inch, 2015)", 1, false, false, true, CpuClass.U15, false);
+        // 2012â€“2014 Intel Macs (rated TDP class; the CPU's own rating from MSR 0x614 refines it).
+        Add("MacBookAir5,1", "MacBook Air (11-inch, Mid 2012)", 1, false, false, true, CpuClass.U17, false);
+        Add("MacBookAir5,2", "MacBook Air (13-inch, Mid 2012)", 1, false, false, true, CpuClass.U17, false);
+        Add("MacBookAir6,1", "MacBook Air (11-inch, Mid 2013 / Early 2014)", 1, false, false, true, CpuClass.U15, false);
+        Add("MacBookAir6,2", "MacBook Air (13-inch, Mid 2013 / Early 2014)", 1, false, false, true, CpuClass.U15, false);
+        Add("MacBookPro9,1", "MacBook Pro (15-inch, Mid 2012)", 2, false, false, true, CpuClass.H45, false);
+        Add("MacBookPro9,2", "MacBook Pro (13-inch, Mid 2012)", 1, false, false, true, CpuClass.M35, false);
+        Add("MacBookPro10,1", "MacBook Pro (Retina, 15-inch, Mid 2012 / Early 2013)", 2, false, false, true, CpuClass.H45, false);
+        Add("MacBookPro10,2", "MacBook Pro (Retina, 13-inch, Late 2012 / Early 2013)", 2, false, false, true, CpuClass.M35, false);
+        Add("MacBookPro11,1", "MacBook Pro (Retina, 13-inch, Late 2013 / Mid 2014)", 2, false, false, true, CpuClass.U28, false);
+        Add("MacBookPro11,2", "MacBook Pro (Retina, 15-inch, Late 2013 / Mid 2014)", 2, false, false, true, CpuClass.H47, false);
+        Add("MacBookPro11,3", "MacBook Pro (Retina, 15-inch, Late 2013 / Mid 2014, GeForce)", 2, false, false, true, CpuClass.H47, false);
+        Add("iMac13,1", "iMac (21.5-inch, Late 2012)", 1, false, false, false, CpuClass.S65, false);
+        Add("iMac13,2", "iMac (27-inch, Late 2012)", 1, false, false, false, CpuClass.S77, false);
+        Add("iMac14,1", "iMac (21.5-inch, Late 2013)", 1, false, false, false, CpuClass.S65, false);
+        Add("iMac14,2", "iMac (27-inch, Late 2013)", 1, false, false, false, CpuClass.S84, false);
+        Add("iMac14,3", "iMac (21.5-inch, Late 2013, GeForce)", 1, false, false, false, CpuClass.S65, false);
+        Add("iMac14,4", "iMac (21.5-inch, Mid 2014)", 1, false, false, false, CpuClass.U15, false);
+        Add("iMac15,1", "iMac (Retina 5K, 27-inch, Late 2014 / Mid 2015)", 1, false, false, false, CpuClass.S84, false);
+        Add("iMac16,1", "iMac (21.5-inch, Late 2015)", 1, false, false, false, CpuClass.U15, false);
+        Add("iMac16,2", "iMac (Retina 4K, 21.5-inch, Late 2015)", 1, false, false, false, CpuClass.S65, false);
+        Add("iMac17,1", "iMac (Retina 5K, 27-inch, Late 2015)", 1, false, false, false, CpuClass.S65, false);
+        Add("iMac18,1", "iMac (21.5-inch, 2017)", 1, false, false, false, CpuClass.U15, false);
+        Add("iMac18,2", "iMac (Retina 4K, 21.5-inch, 2017)", 1, false, false, false, CpuClass.S65, false);
+        Add("iMac18,3", "iMac (Retina 5K, 27-inch, 2017)", 1, false, false, false, CpuClass.S65, false);
+        Add("iMac19,1", "iMac (Retina 5K, 27-inch, 2019)", 1, false, false, false, CpuClass.S65, false);
+        Add("iMac19,2", "iMac (Retina 4K, 21.5-inch, 2019)", 1, false, false, false, CpuClass.S65, false);
+        Add("Macmini6,1", "Mac mini (Late 2012)", 1, false, false, false, CpuClass.M35, false);
+        Add("Macmini6,2", "Mac mini (Late 2012, quad-core)", 1, false, false, false, CpuClass.H45, false);
+        Add("Macmini7,1", "Mac mini (Late 2014)", 1, false, false, false, CpuClass.U28, false);
+        Add("MacPro6,1", "Mac Pro (Late 2013)", 1, false, false, false, CpuClass.E130, false);
         Add("MacBook8,1", "MacBook (Retina, 12-inch, 2015)", 0, false, false, true, CpuClass.Y5, false);
         Add("MacBook9,1", "MacBook (Retina, 12-inch, 2016)", 0, false, false, true, CpuClass.Y5, false);
         Add("MacBook10,1", "MacBook (Retina, 12-inch, 2017)", 0, false, false, true, CpuClass.Y5, false);
@@ -179,8 +215,10 @@ internal static class MacModels
         get
         {
             MacModel m = Current;
-            double t = FirmwareTdp >= 3 && FirmwareTdp <= 300 ? FirmwareTdp : m.Cpu != null ? m.Cpu.Tdp : 28;
-            Func<double, int> w = x => (int)Math.Max(5, Math.Round(x));
+            // Unknown CPU: a typical notebook or desktop part, by the kind of Mac.
+            double t = FirmwareTdp >= 3 && FirmwareTdp <= 300 ? FirmwareTdp : m.Cpu != null ? m.Cpu.Tdp : m.Laptop ? 28 : 65;
+            double floor = t < 8 ? 3 : 5;   // 4.5 W MacBook CPUs must be able to go below their rating
+            Func<double, int> w = x => (int)Math.Max(floor, Math.Round(x));
             double sustained = m.Sustained > 0 ? m.Sustained : t;
             double burst = m.Burst > 0 ? m.Burst : t * 1.4;
             double top = Math.Max(t, sustained);
@@ -201,16 +239,20 @@ internal static class MacModels
             // the highest power Apple lets the CPU draw), else from Intel's rating (cTDP-down to PL2).
             if (m.Burst > 0)
             {
+                // Sustained power is what the chassis can cool: allow a bit above it, not the burst level.
                 p.MinPl1 = w(Math.Min(t, sustained) * 0.5);
-                p.MaxPl1 = w(m.Burst);
+                p.MaxPl1 = w(Math.Min(m.Burst, Math.Max(sustained * 1.25, t)));
                 p.MaxPl2 = w(m.Burst * 1.2);
+                p.Presets[2][0] = w(Math.Min(sustained * 1.15, p.MaxPl1));
                 p.RangeSource = "Apple's measured limits on this model (" + m.Sustained + " W sustained, " + m.Burst + " W burst)";
             }
             else
             {
                 p.MinPl1 = w(t * 0.5);
-                p.MaxPl1 = w(t * 1.6);
-                p.MaxPl2 = w(t * 2.2);
+                // Desktops: no big short-term headroom above a 65â€“205 W rating (Intel's PL2 is ~1.25x).
+                // Notebooks: up to 60 % over the rating, but at most 20 W over it (a 45 W 16-inch tops out near 65 W).
+                p.MaxPl1 = w(m.Laptop ? Math.Min(t * 1.6, t + 20) : t * 1.25);
+                p.MaxPl2 = w(t * (m.Laptop ? 2.2 : 1.6));
                 p.RangeSource = "Intel's rating for this CPU (" + w(t) + " W)";
             }
             for (int i = 0; i < 3; i++)

@@ -474,11 +474,12 @@ internal sealed partial class ControlPanel : Form
             ToolTipText = "Closes Bootcamp.exe (the Boot Camp tray app) while openbootcamp runs. Turn off if you use it for keyboard backlight or function-key settings." };
         bootcamp.Click += delegate { BlockBootCamp = !bootcamp.Checked; if (BlockBootCamp) CloseConflictingApps(false); };
         menu.Items.Add(bootcamp);
-        var query = System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(null));
-        bool? wifiOn = query.Wait(800) ? query.Result : null;
+        // Last known state, refreshed in the background, so the menu opens at once.
+        bool? wifiOn = wifiRecoveryState;
+        System.Threading.Tasks.Task.Run(() => { wifiRecoveryState = PowerClient.WifiRecovery(null); });
         var wifi = new ToolStripMenuItem("Fix Wi-Fi automatically") { Checked = wifiOn == true, Enabled = !preview && wifiOn.HasValue,
             ToolTipText = wifiOn.HasValue ? "When the Wi-Fi driver stops responding, restart the adapter and show a notification." : "Needs the openbootcamp service." };
-        wifi.Click += delegate { bool on = !wifi.Checked; System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(on)); };
+        wifi.Click += delegate { bool on = !wifi.Checked; wifiRecoveryState = on; System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(on)); };
         menu.Items.Add(wifi);
         menu.Show(anchor, new Point(0, anchor.Height));
     }
@@ -544,7 +545,7 @@ internal sealed partial class ControlPanel : Form
         if (install)
         {
             SetStartOnLogin(true);
-            StartTouchBar();
+            await StartTouchBar();
             status.Text = touchBarPath != null ? "Touch Bar ready. Customize it to change the layout." : "Setup finished, but the Touch Bar display did not appear.";
         }
         else
@@ -563,18 +564,20 @@ internal sealed partial class ControlPanel : Form
             return;
         }
         ReadPower();
+        System.Threading.Tasks.Task.Run(() => { wifiRecoveryState = PowerClient.WifiRecovery(null); });
         UpdateCoolingUi();
         await RefreshTdp();
         refreshTimer.Start();
         var battery = UpdateBattery();
         var touch = ReadTouchBarBrightness();
-        StartTouchBar();
+        var touchStart = StartTouchBar();
         var touchStatus = UpdateTouchBarStatus();
         if (coolingSupported && !coolingReady && !readingFans
             && (MfcSmc.Available() || (CoolingHardware.FindModule() != null && !CoolingHardware.DriverMissing())))
             await RefreshCooling(false);
         await battery;
         await touch;
+        await touchStart;
         await touchStatus;
     }
 
@@ -860,8 +863,8 @@ internal sealed partial class ControlPanel : Form
         }
         catch (Exception)
         {
-            if (!touchValue.IsDisposed)
-                touchValue.Text = "Brightness: unavailable";
+            if (IsDisposed) return;
+            touchValue.Text = "Brightness: unavailable";
             touchSlider.Enabled = false;
         }
     }
@@ -888,6 +891,7 @@ internal sealed partial class ControlPanel : Form
                     using (var backlight = TouchBarBacklight.Open())
                         backlight.SetMode(mode);
                 });
+                if (IsDisposed) return;
                 appliedBacklight = level;
                 status.Text = "Touch Bar brightness set to " + TouchBarLevels[level].ToLowerInvariant() + ".";
             }
@@ -1003,9 +1007,13 @@ internal sealed partial class ControlPanel : Form
         if (fanControlStop != null)
         {
             fanControlStop.Cancel();
-            // At shutdown a cancelled close would veto it; the worker restores automatic fans
-            // by itself when this process exits.
-            if (e.CloseReason == CloseReason.WindowsShutDown) return;
+            // At shutdown or sign-out a cancelled close would veto it, and the worker may be ended
+            // before it restores: hand the fans back to the SMC here, waiting at most 2 seconds.
+            if (e.CloseReason == CloseReason.WindowsShutDown)
+            {
+                try { Task.Run(() => CoolingHardware.RestoreAutomaticFans()).Wait(2000); } catch (Exception) { }
+                return;
+            }
             closeAfterFanStop = true;
             fanStatus.Text = "Restoring automatic fan control before quitting…";
             e.Cancel = true;
@@ -1013,6 +1021,8 @@ internal sealed partial class ControlPanel : Form
     }
 
     private int resumeFanMode = -1;
+    private volatile object wifiRecoveryStateBox;
+    private bool? wifiRecoveryState { get { return (bool?)wifiRecoveryStateBox; } set { wifiRecoveryStateBox = value; } }
 
     // After wake: restart a fan curve or boost that sleep interrupted, and refresh the power readings
     // (the service re-applies the watt limits itself).
@@ -1024,6 +1034,10 @@ internal sealed partial class ControlPanel : Form
             if (IsDisposed) return;
             int mode = resumeFanMode;
             resumeFanMode = -1;
+            // The pre-sleep run may still be winding down after a slow wake: give it time to finish.
+            for (int i = 0; i < 20 && (fanControlStop != null || readingFans) && !IsDisposed; i++)
+                await Task.Delay(500);
+            if (IsDisposed) return;
             if ((mode == 1 || mode == 2) && fanControlStop == null && !readingFans && coolingReady)
                 await SelectFanMode(mode);
             if (!IsDisposed) await RefreshTdp();
@@ -1035,7 +1049,8 @@ internal sealed partial class ControlPanel : Form
     {
         // Sign-out, shutdown or an installer (Restart Manager) closing apps: exit for real, so the
         // tray icon is removed instead of being left behind as a ghost when the process is ended.
-        if (message.Msg == 0x0011 /* WM_QUERYENDSESSION */)
+        // WM_ENDSESSION with TRUE: the session really ends (a vetoed shutdown must not change the X button).
+        if (message.Msg == 0x0016 /* WM_ENDSESSION */ && message.WParam != IntPtr.Zero)
             quitting = true;
         const int PowerBroadcast = 0x0218;
         const int Suspend = 0x0004;

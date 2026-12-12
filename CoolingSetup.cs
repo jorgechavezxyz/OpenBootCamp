@@ -16,6 +16,10 @@ internal static class CoolingSetup
 
     internal static void Prepare(Action<string> progress)
     {
+        // The Macs Fan Control SMC driver does everything without PawnIO; older Macs can only use it.
+        if (MfcSmc.Available()) return;
+        if (!MacModels.Current.T2)
+            throw new InvalidOperationException("Fan control on this Mac needs the Apple SMC driver from Macs Fan Control. Run the openbootcamp installer and keep \"Install the fan control driver\" ticked.");
         if (CoolingHardware.FindModule() == null)
         {
             progress("Downloading and verifying the Apple T2 module…");

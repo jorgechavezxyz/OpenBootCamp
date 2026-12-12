@@ -147,12 +147,18 @@ internal sealed class TouchBarPreview : UiControl
         else replace = key;
     }
 
+    // Only keys dragged within the editor ("slot:N" / "item:N"), not text from other apps.
+    private static bool IsOwnDrag(string data)
+    {
+        return data.Length > 5 && (data.StartsWith("slot:", StringComparison.Ordinal) || data.StartsWith("item:", StringComparison.Ordinal));
+    }
+
     protected override void OnDragOver(DragEventArgs e)
     {
         base.OnDragOver(e);
         string data = e.Data.GetData(typeof(string)) as string;
         int replace = -1, insert = -1;
-        if (data != null)
+        if (data != null && IsOwnDrag(data))
             Target(PointToClient(new Point(e.X, e.Y)), data.StartsWith("slot:", StringComparison.Ordinal), out replace, out insert);
         e.Effect = replace < 0 && insert < 0 ? DragDropEffects.None
             : data.StartsWith("slot:", StringComparison.Ordinal) ? DragDropEffects.Move : DragDropEffects.Copy;
@@ -168,8 +174,9 @@ internal sealed class TouchBarPreview : UiControl
         int replace, insert;
         Target(PointToClient(new Point(e.X, e.Y)), data != null && data.StartsWith("slot:", StringComparison.Ordinal), out replace, out insert);
         dropReplace = dropInsert = -1;
-        if (data == null || (replace < 0 && insert < 0)) { Invalidate(); return; }
-        int value = Int32.Parse(data.Substring(5), CultureInfo.InvariantCulture);
+        int value;
+        if (data == null || (replace < 0 && insert < 0) || !IsOwnDrag(data)
+            || !Int32.TryParse(data.Substring(5), NumberStyles.Integer, CultureInfo.InvariantCulture, out value)) { Invalidate(); return; }
         if (data.StartsWith("slot:", StringComparison.Ordinal))
         {
             if (insert < 0 || value < 0 || value >= Keys.Count) { Invalidate(); return; }
@@ -249,14 +256,23 @@ internal sealed partial class ControlPanel
     }
 
     // Called at startup: shows the saved layout when the Touch Bar display driver is present.
-    private void StartTouchBar()
+    // Discovery and the handover from the service (up to 7 s) run off the UI thread.
+    private async Task StartTouchBar()
     {
         LoadTouchBarProfile();
-        string path = null;
-        try { path = TouchBarDisplay.Find(); }
-        catch (Exception ex) { Trace.WriteLine("Touch Bar discovery: " + ex.Message); }
-        if (path != null)
-            EnsureTouchBarHost();
+        if (preview || touchBarHost != null) return;
+        TouchBarLayout layout = touchBarLayout;
+        TouchBarHost started = await Task.Run(() =>
+        {
+            string path = null;
+            try { path = TouchBarDisplay.Find(); }
+            catch (Exception ex) { Trace.WriteLine("Touch Bar discovery: " + ex.Message); }
+            return path == null ? null : TouchBarHost.Start(layout);
+        });
+        if (started == null) return;
+        if (IsDisposed || touchBarHost != null) { started.Dispose(); return; }
+        touchBarHost = started;
+        WatchForeground();
     }
 
     private string EnsureTouchBarHost()
@@ -266,13 +282,18 @@ internal sealed partial class ControlPanel
         touchBarHost = TouchBarHost.Start(touchBarLayout);
         if (touchBarHost == null)
             return "Another openbootcamp window is driving the Touch Bar.";
+        WatchForeground();
+        return null;
+    }
+
+    private void WatchForeground()
+    {
         if (foregroundHook == IntPtr.Zero)
         {
             foregroundProc = ForegroundChanged;
             foregroundHook = SetWinEventHook(3, 3, IntPtr.Zero, foregroundProc, 0, 0, 0);   // EVENT_SYSTEM_FOREGROUND, out of context
         }
         ForegroundChanged(IntPtr.Zero, 0, GetForegroundWindow(), 0, 0, 0, 0);
-        return null;
     }
 
     private void ForegroundChanged(IntPtr hook, uint eventType, IntPtr window, int objectId, int childId, uint thread, uint time)

@@ -163,6 +163,13 @@ internal static class SiteIcons
     // local network (router pages, localhost services).
     private static bool PublicHost(Uri uri)
     {
+        IPAddress checkedAddress;
+        return PublicHost(uri, out checkedAddress);
+    }
+
+    private static bool PublicHost(Uri uri, out IPAddress checkedAddress)
+    {
+        checkedAddress = null;
         IPAddress[] addresses;
         try { addresses = Dns.GetHostAddresses(uri.DnsSafeHost); }
         catch (Exception) { return false; }
@@ -178,6 +185,7 @@ internal static class SiteIcons
                 return false;
             if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && (b[0] & 0xFE) == 0xFC) return false;   // fc00::/7
         }
+        checkedAddress = addresses[0];
         return true;
     }
 
@@ -187,8 +195,20 @@ internal static class SiteIcons
         var clock = System.Diagnostics.Stopwatch.StartNew();
         for (int hop = 0; hop < 4; hop++)
         {
-            if ((uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) || !PublicHost(uri)) return null;
-            var request = (HttpWebRequest)WebRequest.Create(uri);
+            IPAddress address;
+            if ((uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) || !PublicHost(uri, out address)) return null;
+            HttpWebRequest request;
+            if (uri.Scheme == Uri.UriSchemeHttp)
+            {
+                // Plain HTTP: connect to the address just checked, so a second DNS answer (rebinding)
+                // can't point the request at the local network. HTTPS is covered by the certificate,
+                // which a local device can't present for a public name.
+                var direct = new UriBuilder(uri) { Host = address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "[" + address + "]" : address.ToString() };
+                request = (HttpWebRequest)WebRequest.Create(direct.Uri);
+                request.Host = uri.Authority;
+                request.Proxy = null;
+            }
+            else request = (HttpWebRequest)WebRequest.Create(uri);
             request.AllowAutoRedirect = false;
             request.Timeout = request.ReadWriteTimeout = 6000;
             request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) openbootcamp";

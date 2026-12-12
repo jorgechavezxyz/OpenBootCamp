@@ -37,6 +37,7 @@ internal sealed partial class ControlPanel
                 try
                 {
                     int now = await Task.Run(() => PowerClient.Charge(percent));
+                    if (IsDisposed) return;
                     status.Text = "Charge limit set to " + now + " %.";
                     if (!dialog.IsDisposed) dialog.Close();
                 }

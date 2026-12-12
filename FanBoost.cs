@@ -59,7 +59,10 @@ internal static partial class CoolingHardware
     {
         if (!MacModels.IsMac())
             throw new InvalidOperationException("Fan control needs a Mac with Apple's System Management Controller.");
-        using (var gate = new Mutex(false, SmcMutexName))
+        Mutex gate;
+        try { gate = SharedMutex(); }
+        catch (UnauthorizedAccessException) { throw new InvalidOperationException("Another signed-in user is controlling the fans. Try again when they are done."); }
+        using (gate)
         {
             bool held;
             try { held = gate.WaitOne(1800); }
@@ -73,6 +76,18 @@ internal static partial class CoolingHardware
             }
             finally { gate.ReleaseMutex(); }
         }
+    }
+
+    // One SMC lock for every signed-in user (a default-DACL mutex would lock the second user out).
+    internal static Mutex SharedMutex()
+    {
+        var security = new System.Security.AccessControl.MutexSecurity();
+        security.AddAccessRule(new System.Security.AccessControl.MutexAccessRule(
+            new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.AuthenticatedUserSid, null),
+            System.Security.AccessControl.MutexRights.Synchronize | System.Security.AccessControl.MutexRights.Modify,
+            System.Security.AccessControl.AccessControlType.Allow));
+        bool created;
+        return new Mutex(false, SmcMutexName, out created, security);
     }
 
     internal static int FanCount(Smc handle)
@@ -138,7 +153,14 @@ internal static partial class CoolingHardware
             if (!forceBits) RequireFormat(handle, key + "Md", 1, "ui8", "flag");
             RequireFormat(handle, key + "Tg", -1, "flt", "fpe2");
             if (ModeOf(handle, fan, forceBits) != 0)
-                throw new InvalidOperationException("Every fan must start in automatic mode. Close other fan utilities and retry.");
+            {
+                // Left manual by a crashed run or a closed utility: hand it back unless something still drives it.
+                if (System.Diagnostics.Process.GetProcessesByName("MacsFanControl").Length > 0 || System.Diagnostics.Process.GetProcessesByName("smcFanControl").Length > 0)
+                    throw new InvalidOperationException("Another fan utility controls the fans. Close it and retry.");
+                RestoreFanAuto(handle, fan);
+                if (ModeOf(handle, fan, forceBits) != 0)
+                    throw new InvalidOperationException("Fan " + (fan + 1) + " is stuck in manual mode. Restart the Mac and retry.");
+            }
             double minimum = ReadSpeed(handle, key + "Mn");
             double maximum = ReadSpeed(handle, key + "Mx");
             if (minimum <= 0 || minimum >= maximum)

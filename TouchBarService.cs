@@ -58,14 +58,14 @@ internal sealed class TouchBarService : ServiceBase
 
     private TouchBarHost host;
     private PowerLimitsService powerLimits;
+    private readonly object hostLock = new object();
     private WifiRecovery wifi;
 
     protected override bool OnPowerEvent(PowerBroadcastStatus status)
     {
         if (status == PowerBroadcastStatus.ResumeSuspend || status == PowerBroadcastStatus.ResumeAutomatic)
         {
-            TouchBarHost h = host;
-            if (h != null) h.Reconnect();
+            lock (hostLock) if (host != null) host.Reconnect();   // never a host the loop is disposing
             PowerLimitsService p = powerLimits;
             if (p != null)
                 ThreadPool.QueueUserWorkItem(delegate
@@ -96,30 +96,49 @@ internal sealed class TouchBarService : ServiceBase
         try { wanted = GlobalEvent(WantedName, false); released = GlobalEvent(ReleasedName, true); released.Set(); }
         catch (Exception ex) { TouchBarLog.Write("Handover events unavailable: " + ex.Message); }
         var waits = wanted != null ? new WaitHandle[] { stop, wanted } : new WaitHandle[] { stop };
+        int retry = 1000;            // grows while there is no Touch Bar to show (none, or Apple's driver)
+        DateTime nextStart = DateTime.MinValue;
         while (WaitHandle.WaitAny(waits, 1000) != 0)
         {
             try
             {
-            bool userActive = UserOwnsTouchBar();
-            if (userActive && host != null)
-            {
-                TouchBarLog.Write("Service: signed-in openbootcamp took the Touch Bar.");
-                host.Dispose();
-                host = null;
-            }
-            if (host == null && released != null) released.Set();   // port is free: the user app may connect
-            if (!userActive && host == null)
-            {
-                TouchBarLog.Write("Service: showing the default layout.");
-                if (released != null) released.Reset();
-                host = TouchBarHost.Start(TouchBarLayout.Default());
-                if (host == null && released != null) released.Set();
-            }
+                bool userActive = UserOwnsTouchBar();
+                lock (hostLock)
+                {
+                    if (userActive)
+                    {
+                        if (host != null)
+                        {
+                            TouchBarLog.Write("Service: signed-in openbootcamp took the Touch Bar.");
+                            host.Dispose();
+                            host = null;
+                        }
+                        if (released != null) released.Set();   // port is free: the user app may connect
+                        retry = 1000;
+                    }
+                    else if (host == null && DateTime.UtcNow >= nextStart)
+                    {
+                        if (released != null) released.Reset();
+                        if (UserOwnsTouchBar()) { if (released != null) released.Set(); continue; }   // the app arrived meanwhile
+                        host = TouchBarHost.Start(TouchBarLayout.Default());
+                        if (host != null) { TouchBarLog.Write("Service: showing the default layout."); retry = 1000; }
+                        else
+                        {
+                            if (released != null) released.Set();
+                            if (retry == 1000) TouchBarLog.Write("Service: no Touch Bar to show; retrying less often.");
+                            nextStart = DateTime.UtcNow.AddMilliseconds(retry);
+                            retry = Math.Min(retry * 2, 60000);
+                        }
+                    }
+                }
             }
             catch (Exception ex) { TouchBarLog.Write("Service loop: " + ex.Message); }   // never take the power pipe down with it
         }
-        if (host != null) host.Dispose();
-        host = null;
+        lock (hostLock)
+        {
+            if (host != null) host.Dispose();
+            host = null;
+        }
         if (released != null) { released.Set(); released.Dispose(); }
         if (wanted != null) wanted.Dispose();
         if (powerLimits != null) powerLimits.Dispose();
