@@ -41,12 +41,13 @@ Apple stopped improving Boot Camp years ago. On Windows, an Intel Mac runs hot o
 | 🌡️ **Fans** | Auto, **Max** and custom **fan curves** on supported hardware. Single-fan Macs get a single curve. Max can run without a recognized CPU sensor. Curve requests full speed at 95 °C. |
 | ⚡ **CPU power** | **Quiet / Balanced / Turbo / Custom** presets that set real package power limits (PL1 sustained, PL2 burst). Built from a per-model database of Apple's measured limits and Intel's ratings, with a live watt readout. |
 | **Speed Shift EPP** | Set separate plugged-in and battery energy preferences in **Fans and Power → Speed Shift EPP**. Applies to the active Windows power plan on compatible hardware. |
-| ⌨️ **Touch Bar** | Custom layouts, per-app layouts, an Fn layer that looks like macOS, animated brightness and volume sliders, app and website keys — shown even on the lock screen. Uses Windows' own USB drivers, so Apple's driver can be restored at any time. |
+| ⌨️ **Touch Bar** | Custom layouts, per-app layouts, an Fn layer that looks like macOS, animated brightness and volume sliders, app and website keys — shown even on the lock screen. Uses Windows' own USB drivers, so Apple's driver can be restored at any time; if a Windows or Boot Camp update puts Apple's driver back, it repairs itself. |
 | 🔋 **Battery** | Health, cycle count and a **charge limit** (50–100 %) stored in the SMC on compatible MacBooks with the signed Macs Fan Control SMC driver. |
 | 📶 **Wi-Fi recovery** | When the Wi-Fi driver hangs ("adapter is not functioning properly"), the adapter is restarted automatically and you get a notification instead of a reboot. |
 | 🧩 **Drivers** | The installer looks up your exact model in Apple's catalog, downloads the matching Boot Camp package, verifies it, and installs only the drivers your hardware is missing. Setup can install Precision Touchpad support on eligible older MacBooks. |
-| 🍎 **Restart in macOS** | Boots into macOS once, the same way Boot Camp does it. Greyed out when there's no macOS to boot. |
-| 🧰 **Tools** | Hardware report, audio and trackpad helpers, startup disk. Apple's Boot Camp tray app can be blocked so it doesn't fight over the same settings. |
+| 🍎 **Startup Disk** | Restart once into macOS, Linux or another installed system, or make one the default (and switch back to Windows at any time). Writes the same NVRAM variables as macOS. Greyed out when there's nothing else to boot. |
+| 🩺 **Diagnostic report** | **Settings → Diagnostic report** probes the Touch Bar, drivers, firmware and battery, hides serial numbers and names, and opens a prefilled GitHub issue. |
+| 🧰 **Tools** | System check, audio and trackpad helpers, °C / °F / both, and a shortcut to Apple's Boot Camp Control Panel for keyboard and trackpad options. Apple's Boot Camp tray app can be blocked so it doesn't fight over the same settings. |
 
 The app hides hardware-specific cards that do not apply and explains detected limits on unavailable controls.
 
@@ -75,7 +76,7 @@ openbootcamp is a small tray app plus a background service (`T2TouchBar`), so da
 - **CPU power** — writes `MSR_PKG_POWER_LIMIT` (0x610) through [PawnIO](https://github.com/namazso/PawnIO.Setup)'s signed IntelMSR module, reads package energy from 0x611 and the CPU's rated TDP from 0x614, and applies the limits again after sleep. It also reads (never writes) the firmware's memory-mapped limit through the signed IntelMCHBAR module and watches for BD PROCHOT throttling; both show in Tools → System check.
 - **Touch Bar** — binds the display to Microsoft's in-box `usbser.sys` and draws frames with Apple's DFR protocol; touch input comes from the HID digitizer and Fn state from Apple's keyboard driver trace.
 - **Charge limit** — SMC key `BCLM`.
-- **Restart in macOS** — writes `efi-boot-next` to Apple's NVRAM variables, byte-for-byte what Boot Camp writes.
+- **Startup Disk** — writes `efi-boot-next` (once) or `efi-boot-device` (always) to Apple's NVRAM variables, byte-for-byte what Boot Camp and macOS write. The previous default is saved and put back on uninstall.
 - **Wi-Fi** — watches the Wi-Fi driver's own event log entries, restarts the adapter through WMI and checks that it comes back.
 
 More detail is in [ROADMAP.md](docs/ROADMAP.md) and [TESTING.md](docs/TESTING.md).
@@ -89,12 +90,15 @@ Download `openbootcamp-setup-0.4.3.exe` from the [v0.4.3 pre-release](../../rele
 - installs PawnIO for CPU power limits;
 - optionally starts openbootcamp when you sign in.
 
+Installing over an earlier version keeps your settings, layouts and drivers. In the app, **Check for updates** downloads and verifies new releases.
+
 ## Build
 
 Needs only Windows 10 or 11 (the C# compiler from .NET Framework 4.8 is built in).
 
 ```
 Build.cmd                         → ..\openbootcamp.exe
+tests\RunTests.cmd                → unit tests (also run by GitHub Actions)
 installer\openbootcamp.iss        → setup, with Inno Setup 6.7
 ```
 
