@@ -1498,9 +1498,7 @@ internal sealed partial class ControlPanel
     private void ShowStartupMenu(Control macos, System.Collections.Generic.List<MacBoot.Target> choices, bool canAsk)
     {
             var menu = new ContextMenuStrip();
-            if (choices.Count == 0)
-                menu.Items.Add(new ToolStripMenuItem("No other startup volumes found") { Enabled = false });
-            menu.Items.Add(new ToolStripMenuItem("Restart once into:") { Enabled = false });
+            menu.Items.Add(new ToolStripMenuItem(choices.Count == 0 ? "No other startup volumes found" : "Restart once into:") { Enabled = false });
             foreach (MacBoot.Target t in choices)
             {
                 MacBoot.Target target = t;

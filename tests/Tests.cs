@@ -176,6 +176,8 @@ internal static class OpenBootCampTests
         Check(r.Contains("7&108C8EA7&0&0001"), "instance path kept");
         Check(!r.Contains("3C:22:FB") && r.Contains("[mac]"), "MAC removed");
         Check(!r.Contains(Environment.UserName + "\\AppData") && r.Contains("%USERPROFILE%"), "profile path removed");
+        Check(Probes.CommonName("MacBook-Pro") && Probes.CommonName("USER"), "ordinary words are not treated as names");
+        Check(!Probes.CommonName("alex-laptop"), "real names are still removed");
     }
 
     // ---- Touch Bar ----

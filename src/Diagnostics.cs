@@ -180,6 +180,13 @@ internal static class Probes
         return 0;
     }
 
+    // Names that are also ordinary words in the report: removing them would remove "MacBook",
+    // "Apple" or "User" everywhere, and they identify nobody.
+    internal static bool CommonName(string name)
+    {
+        return Regex.IsMatch(name, @"^(mac|macbook|macbook-?pro|macbook-?air|imac|mac-?mini|mac-?pro|apple|user|admin|administrator|owner|pc|windows|bootcamp|boot-?camp)$", RegexOptions.IgnoreCase);
+    }
+
     // Serial numbers, user and computer names, MAC addresses.
     internal static string Redact(string text)
     {
@@ -198,7 +205,7 @@ internal static class Probes
         foreach (string secret in secrets)
             if (secret.Length >= 6) text = Regex.Replace(text, Regex.Escape(secret), "[serial]", RegexOptions.IgnoreCase);
         foreach (string name in new[] { Environment.MachineName, Environment.UserName })
-            if (name.Length >= 3) text = Regex.Replace(text, @"\b" + Regex.Escape(name) + @"\b", "[name]", RegexOptions.IgnoreCase);
+            if (name.Length >= 3 && !CommonName(name)) text = Regex.Replace(text, @"\b" + Regex.Escape(name) + @"\b", "[name]", RegexOptions.IgnoreCase);
         // A USB instance ID without '&' is the device's own serial number (e.g. USB\VID_05AC&PID_0277\FM78...).
         text = Regex.Replace(text, @"(\\VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}\\)(?!0+\b)([^\\&\s|]+)(?=[\s|]|$)", "$1[serial]", RegexOptions.Multiline);
         return Regex.Replace(text, @"\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b", "[mac]");
