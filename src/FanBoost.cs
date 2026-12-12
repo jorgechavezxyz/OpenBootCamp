@@ -345,7 +345,9 @@ internal static partial class CoolingHardware
                     break;
                 }
             }
-        return (float)Math.Min(maximum, Math.Max(automaticTarget, minimum + (maximum - minimum) * percent / 100.0));
+        // The fan's own minimum is the floor. (The automatic target read when the curve started is a
+        // snapshot: if the CPU was hot then, it kept the fans loud for the whole session.)
+        return (float)Math.Min(maximum, Math.Max(minimum, minimum + (maximum - minimum) * percent / 100.0));
     }
 
     private static void WaitForFanTarget(Smc handle, int fan, bool forceBits, float requested, CancellationToken stop)

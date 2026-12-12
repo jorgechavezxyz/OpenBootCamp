@@ -73,6 +73,13 @@ Filename: "{app}\{#AppExe}"; Parameters: "--tray"; Description: "Start openbootc
 
 Filename: "{sys}\reg.exe"; Parameters: "add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ""{#AppName}"" /t REG_SZ /d ""\""{app}\{#AppExe}\"" --tray"" /f"; Tasks: startup; Flags: runhidden runasoriginaluser waituntilterminated
 
+; Unticking "start at sign-in" on an upgrade removes the earlier entry.
+Filename: "{sys}\reg.exe"; Parameters: "delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ""{#AppName}"" /f"; Tasks: not startup; Flags: runhidden runasoriginaluser waituntilterminated
+
+[UninstallDelete]
+; Logs, helper output and the Apple driver download cache.
+Type: filesandordirs; Name: "{commonappdata}\openbootcamp"
+
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-restore"; RunOnceId: "RestoreTouchBar"; Flags: waituntilterminated
 ; If openbootcamp made another system the startup disk, put Windows' setting back before it goes.
@@ -99,7 +106,10 @@ begin
   if not Exec(FileName, Params, '', Show, ewWaitUntilTerminated, Code) then
     MsgBox(What + ' could not be started: ' + SysErrorMessage(Code), mbError, MB_OK)
   else if (Code <> 0) and (Code <> 3010) then
+  begin
     Log(What + ' exited with code ' + IntToStr(Code));
+    SuppressibleMsgBox(What + ' did not finish (exit code ' + IntToStr(Code) + '). openbootcamp still installs; run setup again later to retry it.', mbInformation, MB_OK, IDOK);
+  end;
 end;
 
 procedure KillProcess(const Name: String);

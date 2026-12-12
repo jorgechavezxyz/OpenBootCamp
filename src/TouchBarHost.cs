@@ -64,8 +64,8 @@ internal sealed class TouchBarHost : IDisposable
             if (disposed) return;
             // Touch input can drop on its own (the digitizer re-enumerates) while the display stays up.
             bool inputDead;
-            lock (sync) inputDead = input != null && !input.Running;
-            if (inputDead) { lock (sync) reconnect = true; TouchBarLog.Write("Touch input stopped; reconnecting."); }
+            lock (sync) inputDead = (input != null && !input.Running) || (fnTrace != null && fnTrace.Ended);
+            if (inputDead) { lock (sync) reconnect = true; TouchBarLog.Write("Touch or Fn input stopped; reconnecting."); }
             if (inputDead || ShowsWidgets()) wake.Set();
         }, null, WidgetInterval, WidgetInterval);
         retryTimer = new Timer(delegate { lock (sync) reconnect = true; wake.Set(); });
@@ -569,7 +569,7 @@ internal sealed class TouchBarHost : IDisposable
 
     internal bool FnSupported
     {
-        get { lock (sync) return (fnWatcher != null && fnWatcher.Supported) || fnTrace != null; }
+        get { lock (sync) return (fnWatcher != null && fnWatcher.Supported) || (fnTrace != null && !fnTrace.Ended); }
     }
 
     public void Dispose()
@@ -582,8 +582,13 @@ internal sealed class TouchBarHost : IDisposable
         if (stopInput != null) try { stopInput.Dispose(); } catch (Exception ex) { Trace.WriteLine(ex.Message); }
         wake.Set();
         // Let the renderer finish first (a frame write can take up to its 5 s timeout).
-        if (!renderThread.Join(6000))
-            Trace.WriteLine("Touch Bar renderer did not stop in time.");
+        // A serial write can take 5 s and its acknowledgement 1.5 s more. Never hand the bar to
+        // the service (releasing ownership below) while this renderer may still be writing.
+        if (!renderThread.Join(8000))
+        {
+            TouchBarLog.Write("Touch Bar renderer is slow to stop; waiting.");
+            renderThread.Join(15000);
+        }
         repeatTimer.Dispose();
         widgetTimer.Dispose();
         retryTimer.Dispose();
