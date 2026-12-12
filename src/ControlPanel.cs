@@ -132,6 +132,11 @@ internal sealed partial class ControlPanel : Form
             Environment.ExitCode = TouchBarSnapshot.Run(args);
             return;
         }
+        if (args.Length > 1 && args[0] == "--boot-entries")
+        {
+            try { Environment.ExitCode = MacBoot.WriteEntries(args[1]); } catch (Exception) { Environment.ExitCode = 1; }
+            return;
+        }
         if (args.Length > 0 && args[0] == "--restart-macos")
         {
             Environment.ExitCode = MacBoot.RunElevated(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null);
@@ -463,17 +468,9 @@ internal sealed partial class ControlPanel : Form
         {
             var choices = await System.Threading.Tasks.Task.Run(() => MacBoot.Choices());
             if (IsDisposed) return;
-            var menu = new ContextMenuStrip();
-            if (choices.Count == 0)
-                menu.Items.Add(new ToolStripMenuItem("No other startup volumes found") { Enabled = false });
-            menu.Items.Add(new ToolStripMenuItem("Restart once into:") { Enabled = false });
-            foreach (MacBoot.Target t in choices)
-            {
-                MacBoot.Target target = t;
-                menu.Items.Add(target.Name, null, delegate { RestartInto(target); });
-            }
-            menu.Show(macos, new Point(0, macos.Height));
+            ShowStartupMenu(macos, choices, !MacBoot.FirmwareReadable);
         };
+
         y += 34 + 10;
 
         // Check for updates: only when pressed; never automatic.
@@ -1323,6 +1320,8 @@ internal sealed partial class ControlPanel : Form
         result.AppendLine("Windows: " + ReadRegistry(windows, "EditionID") + " " + ReadRegistry(windows, "DisplayVersion"));
         result.AppendLine("Build: " + ReadRegistry(windows, "CurrentBuild") + "." + ReadRegistry(windows, "UBR"));
         result.AppendLine();
+        result.Append(DebugSection());
+        result.AppendLine();
         result.AppendLine("Device | Driver provider | Version | INF | Hardware ID | Device error");
         try
         {
@@ -1370,6 +1369,70 @@ internal sealed partial class ControlPanel : Form
         return result.ToString();
     }
 
+    // What a bug report needs beyond the device list: how openbootcamp sees this Mac, its service and
+    // the Touch Bar, and the end of both Touch Bar logs (the app's, and the service's under Windows\Temp).
+    private string DebugSection()
+    {
+        var s = new StringBuilder();
+        Action<string, Func<string>> line = (name, read) =>
+        {
+            string v;
+            try { v = read(); } catch (Exception ex) { v = "error: " + ex.Message; }
+            s.AppendLine(name.PadRight(22) + v);
+        };
+        s.AppendLine("== openbootcamp " + Application.ProductVersion + " ==");
+        line("Mac model id", () => MacModels.Current == null ? "(not recognized) " + model : MacModels.Current.Id + " · " + MacModels.Current.Name);
+        line("Physical esc", () => MacModels.PhysicalEscape ? "yes" : "no");
+        line("Touch Bar frame", () => TouchBarDisplay.Width + " x " + TouchBarDisplay.Height);
+        line("Touch Bar device", () => touchBarPath ?? "not found");
+        line("Touch Bar host", () => touchBarHost == null ? "not running in this app" : touchBarHost.Status);
+        line("Touch Bar service", () =>
+        {
+            using (var sc = new System.ServiceProcess.ServiceController(TouchBarService.Name))
+                return sc.Status + ", " + sc.StartType;
+        });
+        line("Power service", () =>
+        {
+            PowerState p = PowerClient.Get();
+            return p.Available ? "PL1 " + p.Pl1 + " W, PL2 " + p.Pl2 + " W, rated " + p.RatedTdp + " W" : "unavailable: " + p.Error;
+        });
+        line("Firmware limit", () =>
+        {
+            double[] f = PowerClient.Firmware();
+            return f == null || f.Length < 3 ? "unknown" : "PL1 " + f[0] + " W, PL2 " + f[1] + " W, PROCHOT events " + f[2];
+        });
+        line("Startup volumes", () =>
+        {
+            var list = MacBoot.Choices();
+            return (list.Count == 0 ? "none found" : String.Join("; ", list.ConvertAll(t => t.Name + (t.File != null ? " (" + t.File + ")" : ""))))
+                + (MacBoot.FirmwareReadable ? "" : " (firmware entries need administrator rights)");
+        });
+        line("Temperature units", () => Units.Suffix);
+        string windir = Environment.GetEnvironmentVariable("WINDIR") ?? @"C:\Windows";
+        foreach (string log in new[] { System.IO.Path.Combine(System.IO.Path.GetTempPath(), "T2Control-TouchBar.log"),
+            System.IO.Path.Combine(windir, @"Temp\T2Control-TouchBar.log"), System.IO.Path.Combine(windir, @"SystemTemp\T2Control-TouchBar.log") })
+        {
+            string[] lines;
+            try
+            {
+                using (var stream = new System.IO.FileStream(log, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                using (var reader = new System.IO.StreamReader(stream))
+                    lines = reader.ReadToEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            }
+            catch (Exception) { continue; }   // missing, or not readable without administrator rights
+            s.AppendLine();
+            s.AppendLine("-- " + log.Replace(System.IO.Path.GetTempPath().TrimEnd('\\'), "%TEMP%") + " (last " + Math.Min(40, lines.Length) + " lines) --");
+            for (int i = Math.Max(0, lines.Length - 40); i < lines.Length; i++) s.AppendLine(lines[i]);
+        }
+        return s.ToString();
+    }
+
+    // Full report for Settings → Diagnostics: system check rows, then the hardware report.
+    private string FullReport(string touch)
+    {
+        return ChecksText(BuildChecks(touch)) + Environment.NewLine + BuildReport();
+    }
+
     private static string ReadRegistry(string path, string value)
     {
         using (var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
@@ -1412,5 +1475,45 @@ internal sealed partial class ControlPanel : Form
     {
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         layout.Controls.Add(child, 0, layout.RowCount++);
+    }
+}
+
+internal sealed partial class ControlPanel
+{
+    private void ShowStartupMenu(Control macos, System.Collections.Generic.List<MacBoot.Target> choices, bool canAsk)
+    {
+            var menu = new ContextMenuStrip();
+            if (choices.Count == 0)
+                menu.Items.Add(new ToolStripMenuItem("No other startup volumes found") { Enabled = false });
+            menu.Items.Add(new ToolStripMenuItem("Restart once into:") { Enabled = false });
+            foreach (MacBoot.Target t in choices)
+            {
+                MacBoot.Target target = t;
+                menu.Items.Add(target.Name, null, delegate { RestartInto(target); });
+            }
+            if (canAsk)
+            {
+                // Linux, other Windows installs: listed in firmware, which only an administrator can read.
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("Find Linux and other systems (administrator)\u2026", null, async delegate
+                {
+                    string file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "openbootcamp-boot-" + Guid.NewGuid().ToString("N") + ".txt");
+                    try
+                    {
+                        using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, "--boot-entries \"" + file + "\"")
+                            { UseShellExecute = true, Verb = "runas" }))
+                            await System.Threading.Tasks.Task.Run(() => p.WaitForExit(30000));
+                        var more = await System.Threading.Tasks.Task.Run(() => MacBoot.ReadEntries(file));
+                        if (IsDisposed) return;
+                        choices.AddRange(more);
+                        if (more.Count == 0) status.Text = "The firmware lists no other operating systems on this disk.";
+                        ShowStartupMenu(macos, choices, false);
+                    }
+                    catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode != 1223) status.Text = ex.Message; }
+                    catch (Exception ex) { status.Text = "Could not read the startup entries: " + ex.Message; }
+                    finally { try { System.IO.File.Delete(file); } catch (Exception) { } }
+                });
+            }
+            menu.Show(macos, new Point(0, macos.Height));
     }
 }

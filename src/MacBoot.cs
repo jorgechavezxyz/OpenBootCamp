@@ -47,7 +47,9 @@ internal static class MacBoot
         foreach (Target t in parts) if (t.MacOS) list.Add(t);
         try
         {
-            foreach (StartupEntry e in StartupFirmware.ReadEntries())
+            List<StartupEntry> entries = StartupFirmware.ReadEntries();
+            FirmwareReadable = true;
+            foreach (StartupEntry e in entries)
             {
                 if (e.Partition == Guid.Empty || String.IsNullOrEmpty(e.FilePath)) continue;
                 string file = e.FilePath;
@@ -59,12 +61,41 @@ internal static class MacBoot
                     Name = e.Description.Trim().Length > 0 ? e.Description.Trim() : file, File = file });
             }
         }
-        catch (Exception ex) { TouchBarLog.Write("Startup entries: " + ex.Message); }
+        catch (Exception ex) { FirmwareReadable = false; TouchBarLog.Write("Startup entries: " + ex.Message); }
         int macs = 0;
         foreach (Target t in list) if (t.MacOS) macs++;
         if (macs > 1)
             foreach (Target t in list)
                 if (t.MacOS) t.Name = "macOS on partition " + t.Number + " (" + (t.Bytes / 1000000000L) + " GB)";
+        return list;
+    }
+
+    // Firmware entries need administrator rights: --boot-entries <file> (elevated) writes the
+    // non-macOS choices as "partition<TAB>loader<TAB>name" lines; the app then reads them back.
+    internal static bool FirmwareReadable;
+
+    internal static int WriteEntries(string file)
+    {
+        var lines = new List<string>();
+        foreach (Target t in Choices())
+            if (!t.MacOS) lines.Add(t.Partition.ToString("D") + "\t" + t.File + "\t" + t.Name.Replace("\t", " "));
+        System.IO.File.WriteAllLines(file, lines.ToArray(), Encoding.UTF8);
+        return 0;
+    }
+
+    internal static List<Target> ReadEntries(string file)
+    {
+        var list = new List<Target>();
+        List<Target> parts = Partitions();
+        foreach (string line in System.IO.File.ReadAllLines(file, Encoding.UTF8))
+        {
+            string[] f = line.Split('\t');
+            Guid id;
+            if (f.Length < 3 || !Guid.TryParse(f[0], out id)) continue;
+            Target p = parts.Find(x => x.Partition == id);
+            if (p == null) continue;
+            list.Add(new Target { Disk = p.Disk, Number = p.Number, Partition = id, StartLba = p.StartLba, SizeLba = p.SizeLba, Bytes = p.Bytes, File = f[1], Name = f[2] });
+        }
         return list;
     }
 

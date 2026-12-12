@@ -61,7 +61,7 @@ internal sealed partial class ControlPanel
 {
     private void ShowSettings()
     {
-        using (Form dialog = Theme.NewWindow("openbootcamp — Settings", 480, 470))
+        using (Form dialog = Theme.NewWindow("openbootcamp — Settings", 480, 560))
         {
             const int M = 20, W = 440;
             Place(dialog, new Header("", "Settings"), M, 16, W, 30);
@@ -118,7 +118,27 @@ internal sealed partial class ControlPanel
                 wifiRecoveryState = on;
                 System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(on));
             };
-            y += 50;
+            y += 46;
+
+            Place(dialog, new Caption("Diagnostics", 10, Theme.Muted), M, y, W, 22);
+            y += 28;
+            var copy = Place(dialog, new FlatButton("\uE8C8", "Copy diagnostic report"), M, y, 230, 36);
+            var note = Place(dialog, new Caption("Paste it into a GitHub issue when something doesn't work.", 9, Theme.Muted), M + 240, y - 4, W - 240, 44);
+            copy.Click += async delegate
+            {
+                copy.Enabled = false;
+                note.Text = "Collecting…";
+                string touch = touchBarPath == null ? null
+                    : touchBarHost != null ? touchBarHost.Status + (touchBarHost.FnSupported ? " Fn key tracked." : "") : "Windows driver installed";
+                string text;
+                try { text = await System.Threading.Tasks.Task.Run(() => FullReport(touch)); }
+                catch (Exception ex) { text = "Report unavailable. " + ex.Message; }
+                if (dialog.IsDisposed) return;
+                copy.Enabled = true;
+                try { Clipboard.SetText(text); note.Text = "Copied. Paste it into your issue or message."; }
+                catch (System.Runtime.InteropServices.ExternalException) { note.Text = "The clipboard is busy. Try again."; }
+            };
+            y += 56;
 
             var close = Place(dialog, new FlatButton(null, "Done", true), M + W - 120, y, 120, 36);
             close.Click += delegate { dialog.Close(); };
