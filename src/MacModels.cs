@@ -208,8 +208,9 @@ internal static class MacModels
     // Presets, from Intel's rating and what the machine measurably sustains:
     //   Quiet    PL1 60 % of TDP, PL2 = TDP          (cool and quiet, below the rating)
     //   Balanced PL1 = what Apple's own tuning sustains (measured), or TDP; PL2 = measured burst, or 1.4 × TDP
-    //   Turbo    PL1 = 1.3 × the higher of those; PL2 = the higher of measured burst and 1.8 × TDP
-    //   Sliders  up to 1.6 × / 2.2 × (the CPU still protects itself at its thermal limit).
+    //   Turbo    PL1 = 1.3 × the higher of those (1.15 × measured sustained); PL2 = measured burst, or 1.6 × TDP
+    //   Sliders  measured burst is the ceiling (the most Apple's own firmware lets this Mac draw);
+    //            without measurements up to 1.6 × / 1.8 × TDP for notebooks.
     internal static PowerProfile Power
     {
         get
@@ -230,10 +231,10 @@ internal static class MacModels
                 {
                     new[] { w(t * 0.6), w(t) },
                     new[] { w(sustained), w(Math.Max(sustained, burst)) },
-                    new[] { w(top * 1.3), w(Math.Max(burst * 1.2, t * 1.8)) }
+                    new[] { w(top * 1.3), w(m.Burst > 0 ? m.Burst : t * 1.6) }
                 },
                 MaxPl1 = w(top * 1.6),
-                MaxPl2 = w(Math.Max(burst * 1.3, t * 2.2))
+                MaxPl2 = w(t * 1.8)
             };
             // Custom sliders: from what Apple's own tuning measurably does on this model (its burst is
             // the highest power Apple lets the CPU draw), else from Intel's rating (cTDP-down to PL2).
@@ -242,7 +243,7 @@ internal static class MacModels
                 // Sustained power is what the chassis can cool: allow a bit above it, not the burst level.
                 p.MinPl1 = w(Math.Min(t, sustained) * 0.5);
                 p.MaxPl1 = w(Math.Min(m.Burst, Math.Max(sustained * 1.25, t)));
-                p.MaxPl2 = w(m.Burst * 1.2);
+                p.MaxPl2 = w(m.Burst);   // never past what Apple's own tuning draws on this model
                 p.Presets[2][0] = w(Math.Min(sustained * 1.15, p.MaxPl1));
                 p.RangeSource = "Apple's measured limits on this model (" + m.Sustained + " W sustained, " + m.Burst + " W burst)";
             }
@@ -252,7 +253,7 @@ internal static class MacModels
                 // Desktops: no big short-term headroom above a 65–205 W rating (Intel's PL2 is ~1.25x).
                 // Notebooks: up to 60 % over the rating, but at most 20 W over it (a 45 W 16-inch tops out near 65 W).
                 p.MaxPl1 = w(m.Laptop ? Math.Min(t * 1.6, t + 20) : t * 1.25);
-                p.MaxPl2 = w(t * (m.Laptop ? 2.2 : 1.6));
+                p.MaxPl2 = w(t * (m.Laptop ? 1.8 : 1.6));
                 p.RangeSource = "Intel's rating for this CPU (" + w(t) + " W)";
             }
             for (int i = 0; i < 3; i++)
