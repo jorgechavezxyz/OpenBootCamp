@@ -2,7 +2,7 @@
 ; Output: outputs\dist\openbootcamp-setup-<version>.exe
 
 #define AppName "openbootcamp"
-#define AppVersion "0.4.1"
+#define AppVersion "0.4.2"
 #define AppExe "openbootcamp.exe"
 #define Root ".."
 #define Out "..\.."
@@ -177,6 +177,9 @@ begin
   Uninstaller := ExpandConstant('{commonpf32}\Macs Fan Control\unins000.exe');
   if not FileExists(Source) then begin Log('applesmc.sys not found; keeping Macs Fan Control'); exit; end;
   ForceDirectories(ExtractFileDir(Target));
+  // openbootcamp may hold the driver open; deleting the service then only marks it, and the
+  // re-create below would fail, losing fan and charge control at the next restart.
+  KillProcess('openbootcamp.exe');
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
   if not CopyFile(Source, Target, False) then begin MsgBox('Could not copy the SMC driver; Macs Fan Control was kept.', mbError, MB_OK); exit; end;
   if FileExists(Uninstaller) then
@@ -192,6 +195,11 @@ begin
   Exec(ExpandConstant('{sys}\sc.exe'), 'create AppleSMC type= kernel start= demand binPath= "' + Target + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
   if Code <> 0 then
     Exec(ExpandConstant('{sys}\sc.exe'), 'config AppleSMC binPath= "' + Target + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if (Code <> 0) and not RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\AppleSMC') then
+  begin
+    MsgBox('The fan control driver could not be registered (sc exit ' + IntToStr(Code) + '). Restart Windows and run setup again.', mbError, MB_OK);
+    exit;
+  end;
   Exec(ExpandConstant('{sys}\sc.exe'), 'start AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
   RegWriteDWordValue(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver', 1);
 end;
@@ -284,7 +292,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code, I: Integer;
-  Uninstaller: String;
+  Uninstaller, ImagePath: String;
   Users: TArrayOfString;
 begin
   if CurUninstallStep = usUninstall then
@@ -297,7 +305,10 @@ begin
     Exec(ExpandConstant('{sys}\sc.exe'), 'stop T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
     Exec(ExpandConstant('{sys}\sc.exe'), 'delete T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
     // The driver-only setup registered AppleSMC from our folder: remove that service with us.
-    if RegValueExists(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver') then
+    // Only if the service still runs our copy: a later Macs Fan Control install owns it again.
+    if RegValueExists(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver') and
+       RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\AppleSMC', 'ImagePath', ImagePath) and
+       (Pos(Lowercase(ExpandConstant('{app}\driver')), Lowercase(ImagePath)) > 0) then
     begin
       Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
       Exec(ExpandConstant('{sys}\sc.exe'), 'delete AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);

@@ -209,7 +209,39 @@ internal static class TouchBarInboxSetup
             log.AppendLine(PnpUtil.Run("/remove-device " + PnpUtil.Quote(d.InstanceId)).Output);
         log.AppendLine(PnpUtil.Run("/remove-device " + PnpUtil.Quote(Parent)).Output);
         log.AppendLine(PnpUtil.Run("/scan-devices").Output);
+        try { log.AppendLine(EnsureApple()); } catch (Exception ex) { log.AppendLine("Apple driver check: " + ex.Message); }
         return log.ToString();
+    }
+
+    // After the rescan Windows ranks every Touch Bar driver in the store. A test-signed copy left
+    // from experiments can win and never load, leaving the bar black, so check what was chosen and
+    // bind Apple's own signed INF when it isn't Apple's driver.
+    private static string EnsureApple()
+    {
+        DeviceProperties display = null;
+        for (int i = 0; i < 20 && display == null; i++)
+        {
+            Thread.Sleep(500);
+            foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01")) display = d;
+        }
+        if (display == null) return "Touch Bar display interface not present after rescan.";
+        bool apple = display.DriverProvider != null && display.DriverProvider.IndexOf("Apple", StringComparison.OrdinalIgnoreCase) >= 0;
+        if (apple && display.ProblemCode == 0) return "Touch Bar display: " + display;
+        string store = Path.Combine(Environment.SystemDirectory, @"DriverStore\FileRepository");
+        foreach (string dir in Directory.GetDirectories(store, "dfrdisplaykm.inf_*"))
+        {
+            string inf = Path.Combine(dir, "dfrdisplaykm.inf");
+            if (!File.Exists(inf)) continue;
+            string text = File.ReadAllText(inf);
+            var provider = System.Text.RegularExpressions.Regex.Match(text, @"(?im)^\s*Provider\s*=\s*(.+)$");
+            var cls = System.Text.RegularExpressions.Regex.Match(text, @"(?im)^\s*ClassGuid\s*=\s*(\{[0-9a-f-]+\})");
+            // The provider is usually a %string% token: accept the INF when Apple names it anywhere in its Strings.
+            if (!cls.Success || (provider.Value.IndexOf("Apple", StringComparison.OrdinalIgnoreCase) < 0
+                && !System.Text.RegularExpressions.Regex.IsMatch(text, @"(?im)^\s*\w*(Provider|Mfg|Manufacturer)\w*\s*=\s*""?Apple"))) continue;
+            try { return "Touch Bar display was on " + display + "; " + Bind(display.InstanceId, new Guid(cls.Groups[1].Value), inf, ""); }
+            catch (Exception ex) { TouchBarLog.Write("Apple Touch Bar driver from " + inf + ": " + ex.Message); }
+        }
+        return "Touch Bar display is not on Apple's driver (" + display + ") and no Apple-signed copy was found to bind.";
     }
 
     private static string Bind(string instance, Guid cls, string inf, string match)

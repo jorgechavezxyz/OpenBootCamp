@@ -82,7 +82,7 @@ More detail is in [ROADMAP.md](docs/ROADMAP.md) and [TESTING.md](docs/TESTING.md
 
 ## Install
 
-Download `openbootcamp-setup-0.4.1.exe` from the [v0.4.1 pre-release](../../releases/tag/v0.4.1), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
+Download `openbootcamp-setup-0.4.2.exe` from the [v0.4.2 pre-release](../../releases/tag/v0.4.2), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
 
 - installs any **Apple drivers** your Mac is missing, straight from Apple, verified against Apple's catalog checksums;
 - installs the **fan control driver** (one checkbox, on by default): the Macs Fan Control release is downloaded, verified by SHA-256, and removed again, keeping only its signed SMC driver;

@@ -97,8 +97,10 @@ internal static class Probes
         }
         string expected = TouchBarDisplay.Width + "x" + TouchBarDisplay.Height;
         if (!display) return "no Touch Bar display device found";
+        if (String.Equals(displayDriver, "DFRDisplayKm", StringComparison.OrdinalIgnoreCase))
+            return "display on Apple's driver (DFRDisplayKm): openbootcamp's Touch Bar is not set up, or a Boot Camp or Windows update put Apple's driver back. Run Touch Bar setup again.";
         return "display found, driver " + (displayDriver == "" ? "none" : displayDriver)
-            + (devicePath != null ? ", opened" : ", not opened")
+            + (devicePath != null ? ", in use by openbootcamp" : ", not in use by openbootcamp")
             + ", expected " + expected
             + (reported != null ? ", device reported " + reported + (reported == expected ? " ✓" : " ✗ (size mismatch)") : "");
     }
