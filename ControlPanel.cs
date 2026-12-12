@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -448,10 +448,15 @@ internal sealed partial class ControlPanel : Form
         refreshTimer = new Timer { Interval = 3000 };
         refreshTimer.Tick += async delegate
         {
-            if (Visible && !preview) await RefreshTdp();
-            UpdateHero();
-            if (autoRefreshCooling && Visible && coolingReady && !readingFans && fanControlStop == null)
-                await RefreshCooling(false);
+            if (!Visible) return;   // hidden in the tray: nothing on screen to update
+            try
+            {
+                if (!preview) await RefreshTdp();
+                UpdateHero();
+                if (autoRefreshCooling && Visible && coolingReady && !readingFans && fanControlStop == null)
+                    await RefreshCooling(false);
+            }
+            catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Refresh failed: " + ex.Message); }
         };
         return y;
     }
@@ -469,10 +474,11 @@ internal sealed partial class ControlPanel : Form
             ToolTipText = "Closes Bootcamp.exe (the Boot Camp tray app) while openbootcamp runs. Turn off if you use it for keyboard backlight or function-key settings." };
         bootcamp.Click += delegate { BlockBootCamp = !bootcamp.Checked; if (BlockBootCamp) CloseConflictingApps(false); };
         menu.Items.Add(bootcamp);
-        bool? wifiOn = PowerClient.WifiRecovery(null);
+        var query = System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(null));
+        bool? wifiOn = query.Wait(800) ? query.Result : null;
         var wifi = new ToolStripMenuItem("Fix Wi-Fi automatically") { Checked = wifiOn == true, Enabled = !preview && wifiOn.HasValue,
             ToolTipText = wifiOn.HasValue ? "When the Wi-Fi driver stops responding, restart the adapter and show a notification." : "Needs the openbootcamp service." };
-        wifi.Click += delegate { PowerClient.WifiRecovery(!wifi.Checked); };
+        wifi.Click += delegate { bool on = !wifi.Checked; System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(on)); };
         menu.Items.Add(wifi);
         menu.Show(anchor, new Point(0, anchor.Height));
     }

@@ -31,8 +31,17 @@ internal static class ChargeLimit
         using (var s = new ServiceController("AppleSMC"))
             if (s.Status != ServiceControllerStatus.Running)
             {
-                try { s.Start(); } catch (InvalidOperationException) { }
-                s.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(5));
+                try
+                {
+                    if (s.Status != ServiceControllerStatus.StartPending) s.Start();
+                    s.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(5));
+                }
+                catch (Exception ex)
+                {
+                    s.Refresh();
+                    throw new InvalidOperationException("The Apple SMC driver could not be started (" + s.Status + "): " +
+                        (ex.InnerException != null ? ex.InnerException.Message : ex.Message));
+                }
             }
         SafeFileHandle h = CreateFile(@"\\.\APPLESMC", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
         if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "Open the Apple SMC driver failed.");

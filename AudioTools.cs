@@ -32,7 +32,8 @@ internal static class AppleSpeakerTest
                     if (!IsAppleSpeaker(device))
                         continue;
 
-                    WaveFormat format = device.AudioClient.MixFormat;
+                    WaveFormat format;
+                    using (var client = device.AudioClient) format = client.MixFormat;
                     report.Endpoint = device.ID;
                     report.Stereo = format.Channels == 2;
                     report.Summary = device.FriendlyName + Environment.NewLine
@@ -102,7 +103,8 @@ internal static class AppleSpeakerTest
             if (device.AudioEndpointVolume.Mute)
                 throw new IOException("The Apple speaker endpoint is muted in Windows.");
 
-            WaveFormat mix = device.AudioClient.MixFormat;
+            WaveFormat mix;
+            using (var client = device.AudioClient) mix = client.MixFormat;
             if (mix.Channels != 2)
                 throw new IOException("The channel test requires the Apple speakers to use a stereo mix format.");
 

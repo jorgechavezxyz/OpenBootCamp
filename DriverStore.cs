@@ -75,6 +75,12 @@ internal sealed class PnpPackage
 
 internal static class PnpUtil
 {
+    private static readonly Encoding ConsoleEncoding = GetConsoleEncoding();
+    private static Encoding GetConsoleEncoding()
+    {
+        try { return Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage); }
+        catch (Exception) { return Encoding.Default; }
+    }
     private static readonly string Executable = Path.Combine(Environment.SystemDirectory, "pnputil.exe");
     private static readonly Regex KeyValue = new Regex(@"^(?<indent>\s*)(?<key>[A-Za-z][A-Za-z ]+?)\s*:\s*(?<value>.*)$", RegexOptions.Compiled);
     private static readonly Regex KeyNoColon = new Regex(@"^(?<indent>\s*)(?<key>[A-Za-z][A-Za-z ]+?)\s{2,}(?<value>\S.*)$", RegexOptions.Compiled);
@@ -82,11 +88,12 @@ internal static class PnpUtil
     // Runs pnputil and captures its output. The caller decides whether the command modifies anything.
     internal static PnpResult Run(string arguments, int timeoutMilliseconds = 120000)
     {
+        // Redirected console programs write in the OEM code page (437, 850, 932...), not UTF-8.
         var start = new ProcessStartInfo(Executable, arguments)
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+            StandardOutputEncoding = ConsoleEncoding, StandardErrorEncoding = ConsoleEncoding
         };
         using (var process = Process.Start(start))
         {

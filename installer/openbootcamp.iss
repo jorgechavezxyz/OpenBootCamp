@@ -67,7 +67,7 @@ Name: "startup"; Description: "Start openbootcamp in the tray when I sign in"
 Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-setup"; StatusMsg: "Setting up the Touch Bar..."; Tasks: touchbar; Flags: waituntilterminated
 ; The background service (power limits, charge limit, lock-screen Touch Bar) is always installed.
 Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-service-setup"; StatusMsg: "Installing the openbootcamp service..."; Flags: waituntilterminated
-Filename: "{app}\{#AppExe}"; Parameters: "--tray"; Description: "Start openbootcamp"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\{#AppExe}"; Parameters: "--tray"; Description: "Start openbootcamp"; Flags: nowait postinstall runasoriginaluser
 
 Filename: "{sys}\reg.exe"; Parameters: "add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ""{#AppName}"" /t REG_SZ /d ""\""{app}\{#AppExe}\"" --tray"" /f"; Tasks: startup; Flags: runhidden runasoriginaluser waituntilterminated
 
@@ -281,11 +281,17 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Code: Integer;
+  Code, I: Integer;
   Uninstaller: String;
+  Users: TArrayOfString;
 begin
   if CurUninstallStep = usUninstall then
   begin
+    // "Start when I sign in" lives in the signing-in user's HKCU, not the elevated uninstaller's.
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', '{#AppName}');
+    if RegGetSubkeyNames(HKU, '', Users) then
+      for I := 0 to GetArrayLength(Users) - 1 do
+        RegDeleteValue(HKU, Users[I] + '\Software\Microsoft\Windows\CurrentVersion\Run', '{#AppName}');
     Exec(ExpandConstant('{sys}\sc.exe'), 'stop T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
     Exec(ExpandConstant('{sys}\sc.exe'), 'delete T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
     // The driver-only setup registered AppleSMC from our folder: remove that service with us.

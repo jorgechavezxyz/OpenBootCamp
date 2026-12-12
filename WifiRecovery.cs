@@ -104,6 +104,7 @@ internal sealed class WifiRecovery : IDisposable
             if (recentCount >= 4) { TouchBarLog.Write("Wi-Fi recovery paused: 4 restarts in the last hour."); return; }
             recentCount++;
             TouchBarLog.Write("Wi-Fi failure, restarting the adapter: " + reason);
+            Publish("busy", "Restarting the Wi-Fi adapter. This can take a minute or two.");
             bool ok = false;
             string detail;
             try
@@ -127,18 +128,24 @@ internal sealed class WifiRecovery : IDisposable
             catch (Exception ex) { detail = "Restarting Wi-Fi failed: " + ex.Message; }
             last = DateTime.UtcNow;
             TouchBarLog.Write("Wi-Fi recovery: " + detail);
-            try
-            {
-                Directory.CreateDirectory(Folder);
-                File.WriteAllText(ResultPath, (ok ? "ok" : "fail") + "\n" + detail);
-                if (recovered != null && !stopping) recovered.Set();
-            }
-            catch (Exception) { }
+            Publish(ok ? "ok" : "fail", detail);
         }
         finally { Monitor.Exit(gate); }
     }
 
     private volatile bool stopping;
+
+    // Result file + event the app waits on to show its notification.
+    private void Publish(string state, string detail)
+    {
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            File.WriteAllText(ResultPath, state + "\n" + detail);
+            if (recovered != null && !stopping) recovered.Set();
+        }
+        catch (Exception) { }
+    }
 
     private ManagementObject Adapter()
     {

@@ -138,9 +138,26 @@ internal sealed class TouchBarService : ServiceBase
     internal static string Install()
     {
         string exe = System.Windows.Forms.Application.ExecutablePath;
-        Sc("stop " + Name);
+        try
+        {
+            using (var old = new System.ServiceProcess.ServiceController(Name))
+                if (old.Status != System.ServiceProcess.ServiceControllerStatus.Stopped)
+                {
+                    old.Stop();
+                    old.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
+                }
+        }
+        catch (Exception) { }   // not installed, or already stopping
         Sc("delete " + Name);
-        Thread.Sleep(500);
+        // Deletion completes once every handle to the service is closed.
+        for (int i = 0; i < 60; i++)
+        {
+            bool gone;
+            try { using (var s = new System.ServiceProcess.ServiceController(Name)) { var unused = s.Status; gone = false; } }
+            catch (InvalidOperationException) { gone = true; }
+            if (gone) break;
+            Thread.Sleep(250);
+        }
         string r = Sc("create " + Name + " binPath= \"\\\"" + exe + "\\\" --touch-bar-service\" start= auto DisplayName= \"openbootcamp Touch Bar\"");
         Sc("description " + Name + " \"Shows the Touch Bar before sign-in and on the lock screen, using Windows' built-in drivers.\"");
         Sc("failure " + Name + " reset= 86400 actions= restart/5000/restart/5000/restart/30000");

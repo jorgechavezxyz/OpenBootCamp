@@ -101,10 +101,27 @@ internal sealed class PowerLimitsService : IDisposable
                 throw new InvalidOperationException("PawnIO refused the IntelMSR module (" + e + ").");
             }
             driver = h;
-            ulong units = ReadMsr(0x606);
-            powerUnit = 1.0 / (1 << (int)(units & 0xF));
-            energyUnit = 1.0 / (1 << (int)((units >> 8) & 0x1F));
-            if (!haveOriginal) { original = ReadMsr(0x610); haveOriginal = true; }
+            try
+            {
+                ulong units = ReadMsr(0x606);
+                powerUnit = Math.Pow(2, -(int)(units & 0xF));
+                energyUnit = Math.Pow(2, -(int)((units >> 8) & 0x1F));
+                if (!haveOriginal) { original = ReadMsr(0x610); haveOriginal = true; }
+                // The CPU's rated power, so limits are checked against the right range from the start.
+                try
+                {
+                    double rated = (ReadMsr(0x614) & 0x7FFF) * powerUnit;
+                    if (MacModels.FirmwareTdp <= 0 && rated > 0) MacModels.FirmwareTdp = rated;
+                }
+                catch (Exception) { }
+            }
+            catch (Exception)
+            {
+                driver = null;   // half-opened: try again next time instead of using unit 0
+                powerUnit = 0;
+                h.Dispose();
+                throw;
+            }
             error = null;
         }
         catch (Exception ex)
@@ -139,6 +156,7 @@ internal sealed class PowerLimitsService : IDisposable
 
     private void Write(double pl1, double pl2)
     {
+        if (powerUnit <= 0) throw new InvalidOperationException("The CPU power unit could not be read.");
         ulong v = ReadMsr(0x610);
         if ((v >> 63) != 0) throw new InvalidOperationException("The firmware locked the power limits.");
         ulong p1 = (ulong)Math.Round(pl1 / powerUnit) & 0x7FFF, p2 = (ulong)Math.Round(pl2 / powerUnit) & 0x7FFF;
@@ -420,10 +438,15 @@ internal static class PowerClient
                 pipe.Connect(1500);
                 var writer = new StreamWriter(pipe, Encoding.ASCII) { AutoFlush = true };
                 writer.WriteLine(command);
-                return new StreamReader(pipe, Encoding.ASCII).ReadLine() ?? "error No reply from the openbootcamp service.";
+                var reader = new StreamReader(pipe, Encoding.ASCII);
+                var line = System.Threading.Tasks.Task.Run(() => reader.ReadLine());
+                if (!line.Wait(15000)) return "error The openbootcamp service did not answer.";
+                return line.Result ?? "error No reply from the openbootcamp service.";
             }
         }
         catch (TimeoutException) { return "error The openbootcamp service is not running."; }
+        catch (IOException ex) { return "error Lost the connection to the openbootcamp service: " + ex.Message; }
+        catch (AggregateException ex) { return "error Lost the connection to the openbootcamp service: " + ex.InnerException.Message; }
     }
 
     private static PowerState Send(string command)

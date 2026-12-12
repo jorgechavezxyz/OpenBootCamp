@@ -244,15 +244,15 @@ internal sealed partial class ControlPanel
                 string[] result;
                 try { result = System.IO.File.ReadAllText(WifiRecovery.ResultPath).Split('\n'); }
                 catch (Exception) { continue; }
-                bool ok = result[0] == "ok";
+                bool ok = result[0] == "ok", busy = result[0] == "busy";
                 try
                 {
                     BeginInvoke((Action)delegate
                     {
                         if (trayIcon != null)
-                            trayIcon.ShowBalloonTip(10000, ok ? "Wi-Fi fixed" : "Wi-Fi problem",
+                            trayIcon.ShowBalloonTip(10000, busy ? "Fixing Wi-Fi" : ok ? "Wi-Fi fixed" : "Wi-Fi problem",
                                 "The Wi-Fi driver stopped responding (driver timeout). " + (result.Length > 1 ? result[1] : ""),
-                                ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                                ok || busy ? ToolTipIcon.Info : ToolTipIcon.Warning);
                     });
                 }
                 catch (InvalidOperationException) { return; }   // window closed
