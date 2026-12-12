@@ -1,58 +1,111 @@
-<p align="center"><img src="branding/openbootcamp-icon-256.png" width="128" alt="openbootcamp"></p>
+<p align="center">
+  <img src="branding/openbootcamp-icon-256.png" width="132" alt="openbootcamp">
+</p>
 
-# openbootcamp
+<h1 align="center">openbootcamp</h1>
 
-A free, open-source companion for Intel Macs with the Apple T2 chip running Windows — a lighter, more capable alternative to Apple's Boot Camp control panel. Developed and tested on a 2018 MacBook Pro 13" (MacBookPro15,2, A1989) running Windows 10.
+<p align="center">
+  <b>One free, open-source companion for every Intel Mac running Windows.</b><br>
+  Fans, CPU power, Touch Bar, battery, drivers and Wi-Fi: the things Apple's Boot Camp control panel never did.
+</p>
 
-**No Test Mode and no custom-signed drivers.** Everything uses drivers that are built into Windows or signed by their publishers.
+<p align="center">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=flat-square">
+  <img alt="Macs" src="https://img.shields.io/badge/Macs-every%20Intel%20Mac-555?style=flat-square">
+  <img alt="No test mode" src="https://img.shields.io/badge/test%20mode-not%20needed-2ea44f?style=flat-square">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square">
+</p>
+
+<p align="center">
+  <img src="docs/main-window.png" width="340" alt="openbootcamp main window">
+  &nbsp;&nbsp;
+  <img src="docs/fans-and-power.png" width="470" alt="Fans and power window">
+</p>
+
+<p align="center">
+  <img src="docs/touch-bar.png" width="900" alt="Touch Bar: default layout, volume slider and function row">
+</p>
+
+---
+
+## Why
+
+Apple stopped improving Boot Camp years ago. On Windows, an Intel Mac runs hot or throttled, the fans follow firmware rules you can't change, the Touch Bar is stuck on Apple's fixed layout, the battery charges to 100 % forever, and the Wi-Fi driver on many models drops out until you reboot.
+
+**openbootcamp aims to be the one tool that fixes all of that, on every Intel Mac** — from an old MacBook Air to a 2020 iMac Pro — without test mode, unsigned drivers or an administrator prompt every time you change a setting.
 
 ## Features
 
-- **Compact tray panel** — opens above the notification area, hides to the tray, optional start on sign-in.
-- **Power presets** — Quiet, Balanced, Turbo and Custom set real CPU package power limits (PL1 sustained / PL2 burst, in watts), with live CPU power readout. A separate **Turbo Boost** switch.
-- **Fans** — Auto, Boost and custom fan curves.
-- **Touch Bar** — custom layouts, per-app layers, Fn layer, sliders for brightness and volume, and the layout on the lock screen. Runs on Windows' own USB drivers (`usb.inf`, `usbser.inf`), so Apple's Touch Bar driver can be restored at any time.
-- **Battery** — health, cycles and a **charge limit** (50–100 %) stored in the Mac's SMC, so it also applies while the Mac is off or running macOS or Linux.
-- **Tools** — hardware report, trackpad, startup disk and audio helpers.
-
-## Install
-
-Download `openbootcamp-setup-<version>.exe` from [Releases](../../releases) and run it. The installer offers:
-
-| Option | What it does |
+| | |
 |---|---|
-| Touch Bar setup | Switches the Touch Bar to Windows' built-in drivers and installs the Fn listener. |
-| PawnIO | Installs the signed [PawnIO](https://github.com/namazso/PawnIO.Setup) driver, used for fans and CPU power limits. |
-| Macs Fan Control (off by default) | Installs the official [Macs Fan Control](https://github.com/crystalidea/macs-fan-control) release as a hidden component. Its signed SMC driver is used **only** to set the battery charge limit. No shortcuts are created and the app is never started; it stays listed in Settings → Apps and can be removed when openbootcamp is uninstalled. |
-| Start on sign-in | Starts openbootcamp in the tray. |
+| 🌡️ **Fans** | Auto, **Max** and custom **fan curves** on any Mac that Macs Fan Control supports — one, two or more fans. Single-fan Macs get a single curve. Settings come back after sleep. |
+| ⚡ **CPU power** | **Quiet / Balanced / Turbo / Custom** presets that set real package power limits (PL1 sustained, PL2 burst). Built from a per-model database of Apple's measured limits and Intel's ratings, with a live watt readout. |
+| ⌨️ **Touch Bar** | Custom layouts, per-app layouts, an Fn layer that looks like macOS, animated brightness and volume sliders, app and website keys — shown even on the lock screen. Uses Windows' own USB drivers, so Apple's driver can be restored at any time. |
+| 🔋 **Battery** | Health, cycle count and a **charge limit** (50–100 %) stored in the Mac's SMC, so it also holds while the Mac is off or booted into macOS. |
+| 📶 **Wi-Fi recovery** | When the Wi-Fi driver hangs ("adapter is not functioning properly"), the adapter is restarted automatically and you get a notification instead of a reboot. |
+| 🧩 **Drivers** | The installer looks up your exact model in Apple's catalog, downloads the matching Boot Camp package, verifies it, and installs only the drivers your hardware is missing. Older trackpads get the Windows precision touchpad driver. |
+| 🍎 **Restart in macOS** | Boots into macOS once, the same way Boot Camp does it. Greyed out when there's no macOS to boot. |
+| 🧰 **Tools** | Hardware report, audio and trackpad helpers, startup disk. Apple's Boot Camp tray app can be blocked so it doesn't fight over the same settings. |
 
-Downloads are pinned to exact official releases and verified by SHA-256 before anything runs.
+Anything your Mac can't do is shown greyed out, with the reason when you hover or click it.
 
-A background service (`T2TouchBar`, display name "openbootcamp Touch Bar") shows the Touch Bar before sign-in and applies power and charge limits, so the app never needs an administrator prompt.
+## Supported Macs
+
+openbootcamp identifies the model from the firmware and adapts to it.
+
+- **T2 Macs (2018–2020)** — MacBook Pro, MacBook Air, Mac mini, iMac, iMac Pro, Mac Pro: everything, including the Touch Bar on MacBook Pros.
+- **Earlier Intel Macs (before 2018)** — fans, power limits, battery, drivers, Wi-Fi recovery and macOS restart. The 2016–2017 (T1) Touch Bar isn't drawable from Windows yet.
+- **Macs with a physical esc key** (16-inch 2019, 13-inch 2020) leave esc off the Touch Bar, like macOS.
+
+Developed and tested on a MacBook Pro 13" 2018 (MacBookPro15,2). Reports from other models are very welcome.
 
 ## How it works
 
-- **Touch Bar:** the display interface (config 2, interface 1) is bound to Microsoft's `usbser.sys` and driven with Apple's DFR protocol over the COM port. Fn state comes from the WPP trace of Apple's keyboard driver through a real-time ETW session.
-- **CPU power limits:** `MSR_PKG_POWER_LIMIT` (0x610) through PawnIO's signed IntelMSR module. Package power comes from `MSR_PKG_ENERGY_STATUS` (0x611).
-- **Charge limit:** SMC key `BCLM`.
+openbootcamp is a small tray app plus a background service (`T2TouchBar`), so day-to-day changes never ask for administrator rights.
 
-Details and measurements are in [ROADMAP.md](ROADMAP.md) and [TESTING.md](TESTING.md).
+```
+ tray app (your session)  ──named pipe──▶  service (LocalSystem)
+   panel, Touch Bar editor                   power limits, charge limit,
+   fan control                               Touch Bar before sign-in,
+                                             Wi-Fi watchdog, resume handling
+```
+
+- **Fans and SMC** — talks to the Mac's System Management Controller through the signed Apple SMC driver from Macs Fan Control. T2 Macs use the fan mode keys; older Macs use the force-bits method.
+- **CPU power** — writes `MSR_PKG_POWER_LIMIT` (0x610) through [PawnIO](https://github.com/namazso/PawnIO.Setup)'s signed IntelMSR module, reads package energy from 0x611 and the CPU's rated TDP from 0x614, and applies the limits again after sleep.
+- **Touch Bar** — binds the display to Microsoft's in-box `usbser.sys` and draws frames with Apple's DFR protocol; touch input comes from the HID digitizer and Fn state from Apple's keyboard driver trace.
+- **Charge limit** — SMC key `BCLM`.
+- **Restart in macOS** — writes `efi-boot-next` to Apple's NVRAM variables, byte-for-byte what Boot Camp writes.
+- **Wi-Fi** — watches the Wi-Fi driver's own event log entries, restarts the adapter through WMI and checks that it comes back.
+
+More detail is in [ROADMAP.md](ROADMAP.md) and [TESTING.md](TESTING.md).
+
+## Install
+
+Run `openbootcamp-setup.exe` from [Releases](../../releases) when one is published, or build it yourself (below). Setup:
+
+- installs openbootcamp and its background service;
+- installs any **Apple drivers** your Mac is missing, straight from Apple, verified against Apple's catalog checksums;
+- installs the **fan control driver** (one checkbox, on by default): the Macs Fan Control release is downloaded, verified by SHA-256, and removed again, keeping only its signed SMC driver;
+- installs PawnIO for CPU power limits;
+- optionally starts openbootcamp when you sign in.
 
 ## Build
 
-Requires Windows with .NET Framework 4.x (included in Windows 10/11).
+Needs only Windows 10 or 11 (the C# compiler from .NET Framework 4.8 is built in).
 
 ```
-Build.cmd                                 → ..\openbootcamp.exe
-installer\openbootcamp.iss (Inno Setup 6.7) → ..\dist\openbootcamp-setup-<version>.exe
+Build.cmd                         → ..\openbootcamp.exe
+installer\openbootcamp.iss        → setup, with Inno Setup 6.7
 ```
 
-## Security note
+## Safety
 
-Macs Fan Control's SMC driver lets any local program write any SMC key. openbootcamp installs it only when you opt in, and uses it only for `BCLM`. A narrower alternative — a charge-limit operation in PawnIO's signed AppleT2Smc module — is proposed in `third-party/PawnIO.ChargeLimit`.
+- No test mode, no self-signed drivers. Every driver is signed by Microsoft, Apple or its publisher.
+- Every download is pinned to an exact version and checked before it runs.
+- The SMC driver can write any SMC key; openbootcamp only writes fan, mode and charge-limit keys, checked against an allowlist.
 
 ## License
 
-MIT — see [LICENSE.txt](LICENSE.txt). Third-party components and their licenses are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+MIT — see [LICENSE.txt](LICENSE.txt). Third-party components and their licenses are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
-openbootcamp is not affiliated with Apple. Boot Camp is a trademark of Apple Inc.
+openbootcamp is not affiliated with Apple. Boot Camp, Mac and Touch Bar are trademarks of Apple Inc.
