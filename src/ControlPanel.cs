@@ -425,8 +425,7 @@ internal sealed partial class ControlPanel : Form
         cy += 32;
         y = EndCard(battery, cy);
 
-        // Restart in macOS: one-time boot into macOS, the way Boot Camp and macOS `bless` do it.
-        // Keep awake (left) beside Restart in macOS (right). Click toggles; the arrow menu picks a duration.
+        // Keep awake (left): click toggles; right-click, Shift+F10 or the menu key picks a duration.
         var awake = Place(body, SmallButton("\uE706", "Keep awake"), M, y, (W - 6) / 2, 34);
         awake.AccessibleDescription = "Stops the Mac from sleeping. Right-click for a time limit.";
         Action showAwake = delegate
@@ -436,15 +435,27 @@ internal sealed partial class ControlPanel : Form
                 : KeepAwake.Until.HasValue ? "Awake until " + KeepAwake.Until.Value.ToString("t") : "Keeping awake";
             awake.Invalidate();
         };
+        // Control raises Click for every mouse button, so a right-click must not also toggle.
+        bool rightPressed = false;
+        awake.MouseDown += delegate(object sender, MouseEventArgs e) { rightPressed = e.Button != MouseButtons.Left; };
         awake.MouseUp += delegate(object sender, MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Right) KeepAwakeMenu(awake);
         };
+        awake.KeyDown += delegate(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Apps || e.KeyCode == Keys.F10 && e.Shift) { KeepAwakeMenu(awake); e.Handled = true; }
+        };
         awake.Click += delegate
         {
+            if (rightPressed) { rightPressed = false; return; }
             if (KeepAwake.Active) KeepAwake.Stop(); else KeepAwake.Start(null, KeepAwake.DefaultScreenOn);
         };
-        KeepAwake.Changed += delegate { if (!awake.IsDisposed) showAwake(); };
+        Action onAwakeChanged = delegate { if (!awake.IsDisposed) showAwake(); };
+        KeepAwake.Changed += onAwakeChanged;
+        awake.Disposed += delegate { KeepAwake.Changed -= onAwakeChanged; };
+        showAwake();
+        // Restart in macOS (right): one-time boot into macOS, the way Boot Camp and macOS `bless` do it.
         var macos = Place(body, SmallButton("\uE7E8", "Restart in macOS"), M + (W + 6) / 2, y, (W - 6) / 2, 34);
         macos.Enabled = !preview;
         if (MacBoot.Find() == null)

@@ -26,7 +26,7 @@ internal static class KeepAwake
         Active = true;
         if (timer == null)
         {
-            timer = new Timer { Interval = 15000 };
+            timer = new Timer { Interval = 15000 };   // also refreshes the "time left" text
             timer.Tick += delegate { if (Until.HasValue && DateTime.Now >= Until.Value) Stop(); else Raise(); };
         }
         timer.Enabled = Active;
@@ -60,7 +60,7 @@ internal static class KeepAwake
         Action<string, TimeSpan?> add = (text, duration) =>
         {
             var choice = new ToolStripMenuItem(text);
-            choice.Click += delegate { Start(duration, KeepScreenOn || !Active && DefaultScreenOn); };
+            choice.Click += delegate { Start(duration, Active ? KeepScreenOn : DefaultScreenOn); };
             item.DropDownItems.Add(choice);
         };
         add("Until turned off", null);
@@ -72,7 +72,13 @@ internal static class KeepAwake
         var screen = new ToolStripMenuItem("Keep the screen on too") { Checked = Active ? KeepScreenOn : DefaultScreenOn };
         screen.Click += delegate
         {
-            if (Active) Start(Until.HasValue ? Until.Value - DateTime.Now : (TimeSpan?)null, !KeepScreenOn);
+            if (Active)
+            {
+                // Keep the current end time; if it has just passed, end instead of starting a negative timer.
+                TimeSpan? left = Until.HasValue ? Until.Value - DateTime.Now : (TimeSpan?)null;
+                DefaultScreenOn = !KeepScreenOn;   // the button reuses the last choice
+                if (left.HasValue && left.Value <= TimeSpan.Zero) Stop(); else Start(left, DefaultScreenOn);
+            }
             else DefaultScreenOn = !DefaultScreenOn;
         };
         item.DropDownItems.Add(screen);
