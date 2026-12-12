@@ -179,6 +179,52 @@ internal static class TouchBarInboxSetup
     internal static string Install()
     {
         var log = new StringBuilder();
+        BindInbox(log);
+        try { log.AppendLine(TouchBarFnSession.Install()); }
+        catch (Exception ex) { log.AppendLine("Fn key tracking unavailable: " + ex.Message); }
+        try { log.AppendLine(TouchBarService.Install()); }
+        catch (Exception ex) { log.AppendLine("Lock-screen service unavailable: " + ex.Message); }
+        SetChosen(true);
+        return log.ToString();
+    }
+
+    // HKLM Software\openbootcamp TouchBarSetup = 1 while the user wants openbootcamp's Touch Bar.
+    private static void SetChosen(bool on)
+    {
+        try
+        {
+            using (RegistryKey key = Registry.LocalMachine.CreateSubKey(@"Software\openbootcamp"))
+                if (on) key.SetValue("TouchBarSetup", 1, RegistryValueKind.DWord); else key.DeleteValue("TouchBarSetup", false);
+        }
+        catch (Exception) { }
+    }
+
+    private static DateTime lastRepair = DateTime.MinValue;
+
+    // Run by the service (SYSTEM): a Boot Camp update, Apple Software Update or Windows Update can
+    // rank Apple's Touch Bar driver above the inbox serial one and quietly put it back. If the user
+    // chose openbootcamp's Touch Bar, bind the inbox drivers again (at most once an hour).
+    internal static void RepairIfReverted()
+    {
+        object chosen;
+        using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"Software\openbootcamp"))
+            chosen = key == null ? null : key.GetValue("TouchBarSetup");
+        if (!1.Equals(chosen) || DateTime.UtcNow - lastRepair < TimeSpan.FromHours(1)) return;
+        foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01"))
+        {
+            bool serial = d.DriverInfPath != null && d.DriverInfPath.Equals("usbser.inf", StringComparison.OrdinalIgnoreCase);
+            if (serial) return;
+            lastRepair = DateTime.UtcNow;
+            TouchBarLog.Write("Touch Bar driver was replaced (" + d + "); setting it up again.");
+            var log = new StringBuilder();
+            try { BindInbox(log); TouchBarLog.Write("Touch Bar repaired."); }
+            catch (Exception ex) { TouchBarLog.Write("Touch Bar repair failed: " + ex.Message + " " + log); }
+            return;
+        }
+    }
+
+    private static void BindInbox(StringBuilder log)
+    {
         string inf = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + @"\INF\";
         log.AppendLine(Bind(Parent, UsbClass, inf + "usb.inf", "Composite"));
         using (RegistryKey key = Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Enum\" + Parent + @"\Device Parameters"))
@@ -193,16 +239,12 @@ internal static class TouchBarInboxSetup
         }
         if (child == null) throw new IOException("The Touch Bar display interface did not appear after switching its USB configuration.");
         log.AppendLine(Bind(child, PortsClass, inf + "usbser.inf", "Serial"));
-        try { log.AppendLine(TouchBarFnSession.Install()); }
-        catch (Exception ex) { log.AppendLine("Fn key tracking unavailable: " + ex.Message); }
-        try { log.AppendLine(TouchBarService.Install()); }
-        catch (Exception ex) { log.AppendLine("Lock-screen service unavailable: " + ex.Message); }
-        return log.ToString();
     }
 
     internal static string Restore()
     {
         var log = new StringBuilder();
+        SetChosen(false);
         try { log.AppendLine(TouchBarService.Remove()); } catch (Exception ex) { log.AppendLine(ex.Message); }
         try { log.AppendLine(TouchBarFnSession.Remove()); } catch (Exception ex) { log.AppendLine(ex.Message); }
         foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_"))

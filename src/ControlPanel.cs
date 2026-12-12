@@ -142,6 +142,16 @@ internal sealed partial class ControlPanel : Form
             try { Environment.ExitCode = MacBoot.WriteEntries(args[1]); } catch (Exception) { Environment.ExitCode = 1; }
             return;
         }
+        if (args.Length > 1 && args[0] == "--startup-disk-set")
+        {
+            Environment.ExitCode = MacBoot.RunElevated(args[1], args.Length > 2 ? args[2] : null, true);
+            return;
+        }
+        if (args.Length > 0 && args[0] == "--startup-disk-windows")
+        {
+            Environment.ExitCode = MacBoot.RestoreDefault();
+            return;
+        }
         if (args.Length > 0 && args[0] == "--restart-macos")
         {
             Environment.ExitCode = MacBoot.RunElevated(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null);
@@ -1496,6 +1506,25 @@ internal sealed partial class ControlPanel
                 MacBoot.Target target = t;
                 menu.Items.Add(target.Name, null, delegate { RestartInto(target); });
             }
+            if (choices.Count > 0 || MacBoot.ChangedDefault)
+            {
+                // Like macOS's Startup Disk: the system the Mac starts every time.
+                var always = new ToolStripMenuItem("Always start from");
+                foreach (MacBoot.Target t in choices)
+                {
+                    MacBoot.Target target = t;
+                    always.DropDownItems.Add(target.Name, null, delegate
+                    {
+                        if (MessageBox.Show(this, "Make " + target.Name + " the startup disk?\n\nThe Mac will start it every time instead of Windows, until you choose Windows again here or in macOS's Startup Disk settings.",
+                                "Startup Disk", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                        RunStartupHelper("--startup-disk-set " + target.Partition.ToString("D") + (target.File != null ? " \"" + target.File + "\"" : ""));
+                    });
+                }
+                var windows = always.DropDownItems.Add("Windows (as before)", null, delegate { RunStartupHelper("--startup-disk-windows"); });
+                windows.Enabled = MacBoot.ChangedDefault;
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(always);
+            }
             if (canAsk)
             {
                 // Linux, other Windows installs: listed in firmware, which only an administrator can read.
@@ -1520,5 +1549,17 @@ internal sealed partial class ControlPanel
                 });
             }
             menu.Show(macos, new Point(0, macos.Height));
+    }
+}
+
+internal sealed partial class ControlPanel
+{
+    private void RunStartupHelper(string args)
+    {
+        try
+        {
+            using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, args) { UseShellExecute = true, Verb = "runas" })) { }
+        }
+        catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode != 1223) status.Text = ex.Message; }
     }
 }

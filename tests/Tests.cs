@@ -1,0 +1,235 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Reflection;
+using System.Text;
+
+// Automated tests for openbootcamp's logic that runs without Mac hardware: firmware boot data,
+// update parsing, temperature units, report redaction, Touch Bar layout and frames, model data.
+// Built with the app's sources by tests\RunTests.cmd; exit code = number of failures.
+internal static class OpenBootCampTests
+{
+    private static int passed, failed;
+
+    private static void Check(bool ok, string name)
+    {
+        if (ok) passed++;
+        else { failed++; Console.WriteLine("FAIL  " + name); }
+    }
+
+    private static void Equal<T>(T expected, T actual, string name)
+    {
+        bool ok = EqualityComparer<T>.Default.Equals(expected, actual);
+        if (!ok) Console.WriteLine("      expected <" + expected + "> got <" + actual + ">");
+        Check(ok, name);
+    }
+
+    private static void Run(string name, Action test)
+    {
+        try { test(); }
+        catch (Exception ex) { failed++; Console.WriteLine("FAIL  " + name + ": " + ex.GetType().Name + " " + ex.Message); }
+    }
+
+    [STAThread]
+    private static int Main()
+    {
+        Run("EFI load option round trip", LoadOption);
+        Run("Device path for a loader file", DevicePath);
+        Run("bless XML", Xml);
+        Run("Update check parsing", Updates);
+        Run("Temperature units", Units_);
+        Run("Report redaction", Redaction);
+        Run("Touch Bar key hit testing", KeyAt);
+        Run("Touch Bar frame size", Frame);
+        Run("Mac model data", Models);
+        Console.WriteLine(passed + " passed, " + failed + " failed");
+        return failed;
+    }
+
+    // ---- EFI boot entries ----
+    private static readonly Guid Part = new Guid("11223344-5566-7788-99aa-bbccddeeff00");
+
+    private static byte[] Hd(int number)
+    {
+        var p = new List<byte> { 0x01, 0x01, 6, 0, 0, 0x1C, 0x04, 0x01, 42, 0 };
+        p.AddRange(BitConverter.GetBytes((uint)number));
+        p.AddRange(new byte[16]);
+        p.AddRange(Guid.NewGuid().ToByteArray());
+        p.Add(2); p.Add(2);
+        p.AddRange(new byte[] { 0x7F, 0xFF, 4, 0 });
+        return p.ToArray();
+    }
+
+    private static byte[] LoadOptionBytes(string description, byte[] path)
+    {
+        var o = new List<byte>();
+        o.AddRange(BitConverter.GetBytes(1u));                    // LOAD_OPTION_ACTIVE
+        o.AddRange(BitConverter.GetBytes((ushort)path.Length));
+        o.AddRange(Encoding.Unicode.GetBytes(description + "\0"));
+        o.AddRange(path);
+        return o.ToArray();
+    }
+
+    private static void LoadOption()
+    {
+        byte[] path = MacBoot.DevicePath(Hd(1), 3, 2048, 1000000, Part, @"\EFI\fedora\shimx64.efi");
+        StartupEntry e = StartupEntry.Parse(7, LoadOptionBytes("Fedora", path));
+        Equal("Fedora", e.Description, "description");
+        Equal(Part, e.Partition, "partition GUID");
+        Equal(@"\EFI\fedora\shimx64.efi", e.FilePath, "loader path");
+        Check(!e.MacLoader, "Fedora is not a macOS loader");
+
+        byte[] mac = MacBoot.DevicePath(Hd(1), 2, 2048, 1000000, Part, @"\System\Library\CoreServices\boot.efi");
+        Check(StartupEntry.Parse(8, LoadOptionBytes("Mac OS X", mac)).MacLoader, "boot.efi is a macOS loader");
+
+        bool threw = false;
+        try { StartupEntry.Parse(9, new byte[] { 1, 0, 0, 0 }); } catch (Exception) { threw = true; }
+        Check(threw, "truncated load option is rejected");
+    }
+
+    private static void DevicePath()
+    {
+        byte[] existing = Hd(4);
+        byte[] plain = MacBoot.DevicePath(existing, 2, 409640, 1000, Part);
+        Equal(6 + 42 + 4, plain.Length, "controller + HD + end");
+        Equal((byte)0x01, plain[0], "controller part kept");
+        Equal(2u, BitConverter.ToUInt32(plain, 6 + 4), "partition number");
+        Equal(409640ul, BitConverter.ToUInt64(plain, 6 + 8), "start LBA");
+        byte[] guid = new byte[16]; Array.Copy(plain, 6 + 24, guid, 0, 16);
+        Equal(Part, new Guid(guid), "partition GUID");
+        Equal((byte)0x7F, plain[plain.Length - 4], "end node");
+
+        byte[] withFile = MacBoot.DevicePath(existing, 2, 409640, 1000, Part, @"\EFI\a.efi");
+        int file = 6 + 42;
+        Equal((byte)0x04, withFile[file], "file node type");
+        Equal((byte)0x04, withFile[file + 1], "file node subtype");
+        Equal(4 + (@"\EFI\a.efi".Length + 1) * 2, (int)BitConverter.ToUInt16(withFile, file + 2), "file node length");
+
+        bool threw = false;
+        try { MacBoot.DevicePath(new byte[] { 0x7F, 0xFF, 4, 0 }, 1, 0, 0, Part); } catch (InvalidOperationException) { threw = true; }
+        Check(threw, "a stored path without a disk is rejected");
+    }
+
+    private static void Xml()
+    {
+        string x = Encoding.ASCII.GetString(MacBoot.Xml(Part, 0, 2)).TrimEnd('\0');
+        Check(x.Contains(Part.ToString().ToUpperInvariant()), "UUID upper case");
+        Check(x.Contains("disk0s2"), "BSD name");
+        Check(!x.Contains("MediaFilePath"), "no file entry for macOS");
+        string f = Encoding.ASCII.GetString(MacBoot.Xml(Part, 0, 1, @"\EFI\a&b.efi")).TrimEnd('\0');
+        Check(f.Contains("MediaFilePath") && f.Contains(@"\EFI\a&amp;b.efi"), "file entry escaped");
+    }
+
+    // ---- update check ----
+    private static void Updates()
+    {
+        string sha = new string('a', 64);
+        string json = "[{\"tag_name\":\"v0.4.1\",\"assets\":[{\"name\":\"openbootcamp-setup-0.4.1.exe\",\"digest\":\"sha256:" + new string('b', 64) + "\"}]},"
+            + "{\"tag_name\":\"v0.10.0\",\"assets\":[{\"name\":\"openbootcamp-setup-0.10.0.exe\",\"digest\":\"sha256:" + sha + "\"}]},"
+            + "{\"tag_name\":\"v0.9.9\",\"assets\":[]}]";
+        var r = new UpdateCheck.Result();
+        UpdateCheck.Parse(json, r);
+        Equal(new Version(0, 10, 0), r.Latest, "newest by version, not by text");
+        Equal(sha, r.SetupSha256, "digest of the newest installer");
+        Check(r.SetupUrl != null && r.SetupUrl.EndsWith("/v0.10.0/openbootcamp-setup-0.10.0.exe"), "installer URL");
+
+        var none = new UpdateCheck.Result();
+        UpdateCheck.Parse("[{\"tag_name\":\"v1.0.0\",\"assets\":[{\"name\":\"other.zip\"}]}]", none);
+        Check(none.SetupUrl == null && none.Page != null, "release without installer offers the page");
+
+        var empty = new UpdateCheck.Result();
+        UpdateCheck.Parse("[]", empty);
+        Check(empty.Error != null, "no releases is an error");
+    }
+
+    // ---- temperature units ----
+    private static void SetUnits(int mode)
+    {
+        typeof(Units).GetField("mode", BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, (int?)mode);
+    }
+
+    private static void Units_()
+    {
+        Equal(212.0, Units.ToF(100), "100 °C");
+        Equal(32.0, Units.ToF(0), "0 °C");
+        SetUnits(Units.Celsius);
+        Check(Units.Format(45).EndsWith("°C") && Units.Format(45).StartsWith("45"), "Celsius");
+        SetUnits(Units.Fahrenheit);
+        Check(Units.Format(45).StartsWith("113") && Units.Format(45).EndsWith("°F"), "Fahrenheit");
+        Equal("113", Units.Axis(45), "axis in °F");
+        SetUnits(Units.Both);
+        Check(Units.Format(45).Contains("°C / ") && Units.Format(45).EndsWith("°F"), "both");
+        Equal("45/113", Units.Axis(45), "axis in both");
+        SetUnits(Units.Celsius);
+    }
+
+    // ---- report redaction ----
+    private static void Redaction()
+    {
+        string r = Probes.Redact("trackpad | USB\\VID_05AC&PID_0277\\FM7804403KAGJCQAP+RDN | x\n"
+            + "bar | USB\\VID_05AC&PID_8302\\0000000000000000 | y\n"
+            + "kbd | USB\\VID_05AC&PID_0277&MI_01\\7&108C8EA7&0&0001 | z\n"
+            + "wifi 3C:22:FB:01:02:03\n"
+            + Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + "\\AppData\n");
+        Check(!r.Contains("FM7804403KAGJCQAP"), "USB serial removed");
+        Check(r.Contains("PID_8302\\0000000000000000"), "all-zero ID kept");
+        Check(r.Contains("7&108C8EA7&0&0001"), "instance path kept");
+        Check(!r.Contains("3C:22:FB") && r.Contains("[mac]"), "MAC removed");
+        Check(!r.Contains(Environment.UserName + "\\AppData") && r.Contains("%USERPROFILE%"), "profile path removed");
+    }
+
+    // ---- Touch Bar ----
+    private static void KeyAt()
+    {
+        var keys = new List<TouchBarKey> { new TouchBarKey(0) { Width = 1 }, new TouchBarKey(0) { Width = 2 }, new TouchBarKey(0) { Width = 1 } };
+        Equal(0, TouchBarLayout.KeyAt(keys, 0), "left edge");
+        Equal(2, TouchBarLayout.KeyAt(keys, 1), "right edge");
+        Equal(-1, TouchBarLayout.KeyAt(keys, 1.5), "outside");
+        Equal(-1, TouchBarLayout.KeyAt(keys, Double.NaN), "NaN");
+        Equal(-1, TouchBarLayout.KeyAt(new List<TouchBarKey>(), 0.5), "no keys");
+        int last = 0;
+        bool ordered = true;
+        for (double p = 0; p <= 1; p += 0.01)
+        {
+            int k = TouchBarLayout.KeyAt(keys, p);
+            if (k < last) ordered = false;
+            last = k;
+        }
+        Check(ordered && last == 2, "keys left to right");
+        Equal(1, TouchBarLayout.KeyAt(keys, 0.5), "wide middle key");
+    }
+
+    private static void Frame()
+    {
+        Check(TouchBarDisplay.Width == 2170 || TouchBarDisplay.Width == 2008, "panel width is a known size");
+        Equal(TouchBarDisplay.Width == 2008, MacModels.PhysicalEscape, "width follows the esc key");
+        Equal(16 + TouchBarDisplay.Width * 60 * 3, TouchBarDisplay.FrameBytes, "frame bytes");
+        using (var image = new Bitmap(TouchBarDisplay.Width, 60))
+        {
+            using (Graphics g = Graphics.FromImage(image)) g.Clear(Color.FromArgb(10, 20, 30));
+            byte[] frame = TouchBarDisplay.Encode(image);
+            Equal(TouchBarDisplay.FrameBytes, frame.Length, "encoded length");
+        }
+        bool threw = false;
+        using (var wrong = new Bitmap(100, 60))
+            try { TouchBarDisplay.Encode(wrong); } catch (ArgumentException) { threw = true; }
+        Check(threw, "wrong-size image rejected");
+    }
+
+    // ---- model data ----
+    private static void Models()
+    {
+        var all = (Dictionary<string, MacModel>)typeof(MacModels).GetField("All", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+        Check(all.Count > 30, "model table loaded");
+        foreach (MacModel m in all.Values)
+        {
+            Check(!String.IsNullOrEmpty(m.Name), m.Id + " has a name");
+            Check(m.Cpu != null && m.Cpu.Tdp > 0, m.Id + " has a CPU class");
+            if (m.Burst > 0 && m.Sustained > 0) Check(m.Burst >= m.Sustained, m.Id + " burst >= sustained");
+            if (m.Sustained > 0) Check(m.Sustained <= m.Cpu.Tdp * 2.5, m.Id + " sustained within reason");
+            if (m.Sustained > 0 || m.Burst > 0) Check(!String.IsNullOrEmpty(m.Source), m.Id + " measurement has a source");
+            if (m.TouchBar) Check(m.T2 || m.Id.StartsWith("MacBookPro13,") || m.Id.StartsWith("MacBookPro14,"), m.Id + " Touch Bar Macs are 2016+");
+        }
+        Check(all.ContainsKey("MacBookPro16,1") && all.ContainsKey("MacBookPro15,2"), "tester's and dev's Macs are known");
+    }
+}

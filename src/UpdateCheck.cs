@@ -46,25 +46,7 @@ internal static class UpdateCheck
             using (var response = (HttpWebResponse)request.GetResponse())
             using (var reader = new StreamReader(response.GetResponseStream()))
                 json = reader.ReadToEnd();
-            // Newest published (non-draft) version among the listed releases.
-            foreach (Match tag in Regex.Matches(json, "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9]+){1,3})\""))
-            {
-                Version v;
-                if (!Version.TryParse(tag.Groups[1].Value, out v)) continue;
-                v = new Version(v.Major, v.Minor, Math.Max(0, v.Build));
-                if (result.Latest == null || v > result.Latest) result.Latest = v;
-            }
-            if (result.Latest == null) { result.Error = "No releases are published yet."; return result; }
-            string ver = result.Latest.ToString(3);
-            result.Page = "https://github.com/jorgechavezxyz/OpenBootCamp/releases/tag/v" + ver;
-            // The installer asset and the SHA-256 GitHub records for it.
-            string name = Regex.Escape("openbootcamp-setup-" + ver + ".exe");
-            Match asset = Regex.Match(json, "\"name\"\\s*:\\s*\"" + name + "\"(?:(?!\"name\"\\s*:\\s*\"openbootcamp-setup)[\\s\\S])*?\"digest\"\\s*:\\s*\"sha256:([0-9a-f]{64})\"");
-            if (asset.Success)
-            {
-                result.SetupSha256 = asset.Groups[1].Value;
-                result.SetupUrl = "https://github.com/jorgechavezxyz/OpenBootCamp/releases/download/v" + ver + "/openbootcamp-setup-" + ver + ".exe";
-            }
+            Parse(json, result);
         }
         catch (WebException ex)
         {
@@ -75,6 +57,30 @@ internal static class UpdateCheck
         }
         catch (Exception ex) { result.Error = "The update check failed: " + ex.Message; }
         return result;
+    }
+
+    // The newest release in GitHub's release list, and its installer and SHA-256 if published.
+    internal static void Parse(string json, Result result)
+    {
+        // Newest published (non-draft) version among the listed releases.
+        foreach (Match tag in Regex.Matches(json, "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9]+){1,3})\""))
+        {
+            Version v;
+            if (!Version.TryParse(tag.Groups[1].Value, out v)) continue;
+            v = new Version(v.Major, v.Minor, Math.Max(0, v.Build));
+            if (result.Latest == null || v > result.Latest) result.Latest = v;
+        }
+        if (result.Latest == null) { result.Error = "No releases are published yet."; return; }
+        string ver = result.Latest.ToString(3);
+        result.Page = "https://github.com/jorgechavezxyz/OpenBootCamp/releases/tag/v" + ver;
+        // The installer asset and the SHA-256 GitHub records for it.
+        string name = Regex.Escape("openbootcamp-setup-" + ver + ".exe");
+        Match asset = Regex.Match(json, "\"name\"\\s*:\\s*\"" + name + "\"(?:(?!\"name\"\\s*:\\s*\"openbootcamp-setup)[\\s\\S])*?\"digest\"\\s*:\\s*\"sha256:([0-9a-f]{64})\"");
+        if (asset.Success)
+        {
+            result.SetupSha256 = asset.Groups[1].Value;
+            result.SetupUrl = "https://github.com/jorgechavezxyz/OpenBootCamp/releases/download/v" + ver + "/openbootcamp-setup-" + ver + ".exe";
+        }
     }
 
     // Downloads the installer to a fresh temp folder and checks its SHA-256. Blocking.

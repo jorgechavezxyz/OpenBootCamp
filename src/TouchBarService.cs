@@ -97,9 +97,15 @@ internal sealed class TouchBarService : ServiceBase
         catch (Exception ex) { TouchBarLog.Write("Handover events unavailable: " + ex.Message); }
         var waits = wanted != null ? new WaitHandle[] { stop, wanted } : new WaitHandle[] { stop };
         int retry = 1000;            // grows while there is no Touch Bar to show (none, or Apple's driver)
-        DateTime nextStart = DateTime.MinValue;
+        DateTime nextStart = DateTime.MinValue, nextDriverCheck = DateTime.MinValue;
         while (WaitHandle.WaitAny(waits, 1000) != 0)
         {
+            if (DateTime.UtcNow >= nextDriverCheck)
+            {
+                nextDriverCheck = DateTime.UtcNow.AddMinutes(5);
+                try { TouchBarInboxSetup.RepairIfReverted(); }
+                catch (Exception ex) { TouchBarLog.Write("Touch Bar driver check: " + ex.Message); }
+            }
             try
             {
                 bool userActive = UserOwnsTouchBar();

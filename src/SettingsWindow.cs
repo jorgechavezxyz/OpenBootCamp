@@ -61,7 +61,7 @@ internal sealed partial class ControlPanel
 {
     private void ShowSettings()
     {
-        using (Form dialog = Theme.NewWindow("openbootcamp — Settings", 480, 560))
+        using (Form dialog = Theme.NewWindow("openbootcamp — Settings", 480, 610))
         {
             const int M = 20, W = 440;
             Place(dialog, new Header("", "Settings"), M, 16, W, 30);
@@ -90,8 +90,17 @@ internal sealed partial class ControlPanel
             bootcamp.Enabled = !preview;
             bootcamp.CheckedChanged += delegate { BlockBootCamp = bootcamp.Checked; if (BlockBootCamp) CloseConflictingApps(false); };
             y += 30;
-            Place(dialog, new Caption("Turn off if you use it for keyboard backlight or function-key settings.", 9, Theme.Muted), M + 34, y, W - 34, 22);
-            y += 32;
+            Place(dialog, new Caption("Its keyboard, trackpad and startup-disk options stay available here:", 9, Theme.Muted), M + 34, y, W - 34, 22);
+            y += 26;
+            string panel = System.IO.Path.Combine(Environment.SystemDirectory, "AppleControlPanel.exe");
+            var bcp = Place(dialog, new FlatButton("\uE713", "Boot Camp Control Panel"), M + 34, y, 260, 32);
+            bcp.Enabled = !preview && System.IO.File.Exists(panel);
+            bcp.Click += delegate
+            {
+                try { using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(panel) { UseShellExecute = true })) { } }
+                catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode != 1223) MessageBox.Show(dialog, ex.Message, "Boot Camp Control Panel"); }
+            };
+            y += 42;
             var wifi = Place(dialog, new Check("Fix Wi-Fi automatically when the driver stops responding"), M, y, W, 28);
             wifi.Checked = wifiRecoveryState == true;
             wifi.Enabled = false;   // until the service answers
@@ -123,7 +132,7 @@ internal sealed partial class ControlPanel
             Place(dialog, new Caption("Diagnostics", 10, Theme.Muted), M, y, W, 22);
             y += 28;
             var copy = Place(dialog, new FlatButton("\uE8C8", "Diagnostic report\u2026"), M, y, 230, 36);
-            var note = Place(dialog, new Caption("Probes the hardware and opens a GitHub issue when something doesn't work.", 9, Theme.Muted), M + 240, y - 4, W - 240, 44);
+            var note = Place(dialog, new Caption("Something not working? Send us a report.", 9, Theme.Muted), M + 240, y - 4, W - 240, 44);
             copy.Click += delegate { ShowDiagnostics(); };
             y += 56;
 

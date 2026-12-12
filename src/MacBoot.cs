@@ -198,7 +198,12 @@ internal static class MacBoot
     // Elevated (--restart-macos [partition guid [loader path]]): queue that system for the next boot only, then restart.
     internal static int RunElevated() { return RunElevated(null, null); }
 
-    internal static int RunElevated(string partition, string file)
+    internal static int RunElevated(string partition, string file) { return RunElevated(partition, file, false); }
+
+    // persistent: like macOS's Startup Disk, make it the default (efi-boot-device) instead of a
+    // one-time boot, without restarting. The firmware's previous value is saved first, so
+    // RestoreDefault() can put Windows back.
+    internal static int RunElevated(string partition, string file, bool persistent)
     {
         bool queued = false;
         try
@@ -224,6 +229,18 @@ internal static class MacBoot
             if (stored == null) throw new InvalidOperationException("The firmware has no stored startup disk to base the macOS path on.");
             byte[] data = DevicePath(stored, t.Number, t.StartLba, t.SizeLba, t.Partition, t.File);
             byte[] xml = Xml(t.Partition, 0, t.Number, t.File);
+            if (persistent)
+            {
+                SaveDefault();
+                Write("efi-boot-device-data", data);
+                Write("efi-boot-device", xml);
+                byte[] kept = Read("efi-boot-device-data");
+                if (kept == null || !Same(kept, data)) throw new InvalidOperationException("The firmware did not keep the startup disk setting.");
+                TouchBarLog.Write("Startup disk set to partition " + t.Number + " (" + t.Partition + ").");
+                System.Windows.Forms.MessageBox.Show(t.Name + " is now the startup disk. The Mac starts it every time until you choose Windows again (in openbootcamp, or in macOS's Startup Disk settings).",
+                    "Startup Disk", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
+                return 0;
+            }
             queued = true;
             // Data first, then the name that makes the firmware use it.
             Write("efi-boot-next-data", data);
@@ -247,6 +264,58 @@ internal static class MacBoot
             TouchBarLog.Write("Restart in macOS failed: " + ex.Message);
             System.Windows.Forms.MessageBox.Show(ex.Message, "Restart in macOS", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Error);
             return 1;
+        }
+    }
+
+    private const string SavedKey = @"SOFTWARE\openbootcamp\StartupDisk";
+
+    // Keeps the firmware's own startup disk (Windows, as Boot Camp set it) the first time it is changed.
+    private static void SaveDefault()
+    {
+        using (var key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(SavedKey))
+        {
+            if (key.GetValue("Saved") != null) return;
+            byte[] device = Read("efi-boot-device"), data = Read("efi-boot-device-data");
+            if (device != null) key.SetValue("Device", device, Microsoft.Win32.RegistryValueKind.Binary);
+            if (data != null) key.SetValue("Data", data, Microsoft.Win32.RegistryValueKind.Binary);
+            key.SetValue("Saved", 1, Microsoft.Win32.RegistryValueKind.DWord);
+        }
+    }
+
+    // Elevated (--startup-disk-windows): back to the startup disk saved before openbootcamp changed it.
+    internal static int RestoreDefault()
+    {
+        try
+        {
+            EnablePrivilege();
+            using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(SavedKey, true))
+            {
+                if (key == null || key.GetValue("Saved") == null)
+                    throw new InvalidOperationException("openbootcamp hasn't changed the startup disk, so there is nothing to undo. Use macOS's Startup Disk settings if another system set it.");
+                byte[] device = key.GetValue("Device") as byte[], data = key.GetValue("Data") as byte[];
+                if (data != null) Write("efi-boot-device-data", data); else Clear("efi-boot-device-data");
+                if (device != null) Write("efi-boot-device", device); else Clear("efi-boot-device");
+            }
+            Microsoft.Win32.Registry.LocalMachine.DeleteSubKeyTree(SavedKey, false);
+            TouchBarLog.Write("Startup disk restored to the saved default.");
+            System.Windows.Forms.MessageBox.Show("Windows is the startup disk again.", "Startup Disk",
+                System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            TouchBarLog.Write("Startup disk restore failed: " + ex.Message);
+            System.Windows.Forms.MessageBox.Show(ex.Message, "Startup Disk", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Error);
+            return 1;
+        }
+    }
+
+    internal static bool ChangedDefault
+    {
+        get
+        {
+            try { using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(SavedKey)) return key != null && key.GetValue("Saved") != null; }
+            catch (Exception) { return false; }
         }
     }
 

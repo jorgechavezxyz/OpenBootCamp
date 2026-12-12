@@ -45,7 +45,7 @@ internal sealed partial class ControlPanel
         closed = KillAll("MacsFanControl");
         if (BlockBootCamp && KillAll("Bootcamp") && !atStartup && trayIcon != null)   // quiet at sign-in, where it always starts
             trayIcon.ShowBalloonTip(6000, "Boot Camp was closed",
-                "openbootcamp replaces Apple's Boot Camp tray app. To use it again, turn off Settings > Block Apple Boot Camp app.", ToolTipIcon.Info);
+                "openbootcamp replaces Apple's Boot Camp tray app. To use it again, turn off \"Close Apple's Boot Camp tray app\" in Settings. Its keyboard and trackpad options are under Settings > Boot Camp Control Panel.", ToolTipIcon.Info);
         if (closed && trayIcon != null)
             trayIcon.ShowBalloonTip(8000, "Macs Fan Control was closed",
                 (atStartup ? "openbootcamp closed it when starting. " : "") + "It controls the same fans as openbootcamp and would interfere with it. Quit openbootcamp first to use Macs Fan Control.",
