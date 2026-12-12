@@ -377,11 +377,13 @@ internal static class TouchBarRenderer
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         float k = hardware ? 1 : Theme.Scale;
-        // Stock-like geometry: nearly full-height keys, narrow gaps, gently rounded corners.
-        float gap = hardware ? 6 : 4 * k, radius = hardware ? 8 : 5 * k;
-        float inset = hardware ? 1 : 1f * k;
+        // macOS geometry (macOS UI Kit, Touch Bar page; 1 pt = 2 px): keys are the full 30 pt height
+        // with a 6 pt corner radius. Everything scales with the bar height so the preview matches.
+        float h0 = bounds.Height;
+        float gap = h0 * 0.1f, radius = h0 * 0.2f;   // gap: approximation (not in the kit)
+        float inset = 0;
         RectangleF[] cells = TouchBarLayout.Cells(bounds, keys);
-        using (var font = new Font("Segoe UI Semibold", bounds.Height * (hardware ? 0.42f : 0.3f), GraphicsUnit.Pixel))
+        using (var font = new Font("Segoe UI", bounds.Height * 0.5f, GraphicsUnit.Pixel))
         {
             for (int i = 0; i < keys.Count; i++)
             {
@@ -403,14 +405,13 @@ internal static class TouchBarRenderer
                 }
                 bool fkey = item.Action >= TouchBarActions.F1 && item.Action <= TouchBarActions.F12 && String.IsNullOrEmpty(item.Label);
                 if (fkey)
-                    // macOS draws the function row as lighter, slightly shorter keys.
-                    DrawKey(g, RectangleF.Inflate(key, 0, -key.Height * 0.06f), radius, amount, highlight, k, FKeyIdle);
+                    DrawKey(g, key, radius, amount, highlight, k, FKeyIdle);
                 else if (kind != TouchBarKind.Widget && !(item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label)))
                     DrawKey(g, key, radius, amount, highlight, k);
                 try { DrawContent(g, key, item, font, hardware); }
                 catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Key draw failed: " + ex.Message); }   // one bad key must not stop the bar
                 if (pressed && item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label))
-                    Theme.FillRound(g, Color.FromArgb(70, 255, 255, 255), key, Math.Min(key.Height * 0.16f, 8));
+                    Theme.FillRound(g, Color.FromArgb(70, 255, 255, 255), key, key.Height * 0.2f);
             }
             if (!hardware && state != null && state.InsertBefore >= 0 && keys.Count > 0)
             {
@@ -424,10 +425,10 @@ internal static class TouchBarRenderer
         }
     }
 
-    // Flat key like the stock Touch Bar: one solid gray, lighter while pressed.
-    private static readonly Color KeyIdle = Color.FromArgb(122, 122, 124), KeyDown = Color.FromArgb(172, 172, 174);   // Apple's function-row grey
-
-    private static readonly Color FKeyIdle = Color.FromArgb(122, 122, 124);
+    // macOS UI Kit button styles: Normal #373737, Push Down #505050, Active #626262.
+    private static readonly Color KeyIdle = Color.FromArgb(0x37, 0x37, 0x37), KeyDown = Color.FromArgb(0x50, 0x50, 0x50);
+    private static readonly Color KeyActive = Color.FromArgb(0x62, 0x62, 0x62);
+    private static readonly Color FKeyIdle = KeyIdle;   // the kit has no separate F-key colour
 
     private static void DrawKey(Graphics g, RectangleF key, float radius, float pressed, bool highlight, float k)
     {
@@ -436,7 +437,7 @@ internal static class TouchBarRenderer
 
     private static void DrawKey(Graphics g, RectangleF key, float radius, float pressed, bool highlight, float k, Color baseColor)
     {
-        Color idle = highlight ? Color.FromArgb(84, 84, 88) : baseColor;
+        Color idle = highlight ? KeyActive : baseColor;
         Color down = baseColor == KeyIdle ? KeyDown : Color.FromArgb(Math.Min(255, baseColor.R + 50), Math.Min(255, baseColor.G + 50), Math.Min(255, baseColor.B + 50));
         pressed = Math.Max(0, Math.Min(1, pressed));
         Theme.FillRound(g, Color.FromArgb(
@@ -475,9 +476,8 @@ internal static class TouchBarRenderer
         left = cells[index].Left + (left - cells[index].Left) * open;
         right = cells[index].Right + (right - cells[index].Right) * open;
         panel = new RectangleF(left, bounds.Top, right - left, h);
-        float inset = hardware ? 1 : 1f * k, gap = hardware ? 3 : 2f * k;
-        close = new RectangleF(left + gap, bounds.Top + inset, h * 1.15f, h - 2 * inset);
-        float trackLeft = close.Right + h * 1.05f, trackRight = panel.Right - h * 0.5f;
+        close = new RectangleF(left, bounds.Top, h * 64 / 30f, h);   // kit: Close is 64 x 30 pt
+        float trackLeft = close.Right + h * 1.3f, trackRight = panel.Right - h * 0.5f;
         track = new RectangleF(trackLeft, bounds.Top, Math.Max(1, trackRight - trackLeft), h);
     }
 
@@ -504,23 +504,26 @@ internal static class TouchBarRenderer
             g.FillRectangle(black, panel.X, panel.Y, panel.Width, panel.Height);
         if (state.Open < 1 && track.Width < h) return;   // still opening: just the growing panel
         g.SetClip(panel);
+        // Kit "Close" system button: grey key, 22 pt light-grey circle, 12 pt black cross.
         DrawKey(g, close, radius, 0, false, k);
-        Theme.Glyph(g, "", h * 0.32f, Color.White, close, false);   // close (×)
+        float disc = h * 22 / 30f;
+        using (var circle = new SolidBrush(Color.FromArgb(0xB3, 0xB3, 0xB3)))
+            g.FillEllipse(circle, close.Left + (close.Width - disc) / 2, close.Top + (close.Height - disc) / 2, disc, disc);
+        Theme.Glyph(g, "\uE711", h * 12 / 30f, Color.Black, close, false);
         int action = keys[state.Expanded].Action;
         var icon = new RectangleF(close.Right + h * 0.1f, panel.Top, h * 0.85f, h);
         Theme.Glyph(g, TouchBarActions.Glyphs[action], h * 0.55f, Color.FromArgb(235, 235, 235), icon, false);
 
         float level = Math.Max(0, Math.Min(1, state.SliderLevel));
-        float thickness = Math.Max(3, h * 0.09f), cy = panel.Top + h / 2;
+        float thickness = h * 4 / 30f, cy = panel.Top + h / 2;   // kit: 4 pt track
         var rail = new RectangleF(track.Left, cy - thickness / 2, track.Width, thickness);
-        Theme.FillRound(g, Color.FromArgb(92, 92, 96), rail, thickness / 2);
+        Theme.FillRound(g, Color.FromArgb(0x73, 0x73, 0x73), rail, thickness / 2);   // kit: #737373
         float x = track.Left + track.Width * level;
         Theme.FillRound(g, Color.White, new RectangleF(rail.Left, rail.Top, Math.Max(thickness, x - rail.Left), thickness), thickness / 2);
-        float knob = h * (state.SliderAction != 0 ? 0.5f : 0.44f);
-        using (var shadow = new SolidBrush(Color.FromArgb(110, 0, 0, 0)))
-            g.FillEllipse(shadow, x - knob / 2, cy - knob / 2 + 1.5f * k, knob, knob);
-        using (var white = new SolidBrush(Color.White))
-            g.FillEllipse(white, x - knob / 2, cy - knob / 2, knob, knob);
+        // Kit knob: white 30 x 30 pt square with a 6 pt radius, centred on the level.
+        float knob = h;
+        Theme.FillRound(g, state.SliderAction != 0 ? Color.FromArgb(230, 230, 230) : Color.White,
+            new RectangleF(x - knob / 2, panel.Top, knob, knob), h * 0.2f);
         g.ResetClip();
     }
 
@@ -622,7 +625,7 @@ internal static class TouchBarRenderer
             text = item.Caption;
 
         string glyph = TouchBarActions.Glyphs[action];
-        float glyphSize = key.Height * (hardware ? 0.7f : 0.62f) * TouchBarActions.GlyphScale(action);
+        float glyphSize = key.Height * 0.6f * TouchBarActions.GlyphScale(action);   // HIG target glyph: 18 of 30 pt
         if (text == null)
         {
             Theme.Glyph(g, glyph, glyphSize, Color.White, key, false);
@@ -642,7 +645,7 @@ internal static class TouchBarRenderer
         // F1-F12 and esc: one short word, drawn as large as the key height allows.
         if (!both && String.IsNullOrEmpty(item.Label) && (action == TouchBarActions.Esc || (action >= TouchBarActions.F1 && action <= TouchBarActions.F12)))
         {
-            float px = key.Height * (action == TouchBarActions.Esc ? 0.46f : 0.34f);   // F keys: small labels, like macOS
+            float px = key.Height * (action == TouchBarActions.Esc ? 0.5f : 13 / 30f);   // kit: esc 15 pt, small label 13 pt
             using (var big = new Font("Segoe UI", px, FontStyle.Regular, GraphicsUnit.Pixel))
             {
                 while (px > 8 && TextRenderer.MeasureText(g, text, big, Size.Empty, TextFormatFlags.NoPadding).Width > key.Width - key.Height * 0.4f)
