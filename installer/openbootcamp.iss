@@ -61,13 +61,15 @@ Name: "mfc"; Description: "Install the fan control driver (enables fan control w
 Name: "startup"; Description: "Start openbootcamp in the tray when I sign in"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExe}"" --tray"; Tasks: startup; Flags: uninsdeletevalue
+; Written by the [Run] entry below as the user who started setup (HKCU here would be the elevated account).
 
 [Run]
-Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-setup"; StatusMsg: "Setting up the Touch Barâ€¦"; Tasks: touchbar; Flags: waituntilterminated
+Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-setup"; StatusMsg: "Setting up the Touch Bar..."; Tasks: touchbar; Flags: waituntilterminated
 ; The background service (power limits, charge limit, lock-screen Touch Bar) is always installed.
-Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-service-setup"; StatusMsg: "Installing the openbootcamp serviceâ€¦"; Flags: waituntilterminated
+Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-service-setup"; StatusMsg: "Installing the openbootcamp service..."; Flags: waituntilterminated
 Filename: "{app}\{#AppExe}"; Parameters: "--tray"; Description: "Start openbootcamp"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+Filename: "{sys}\reg.exe"; Parameters: "add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ""{#AppName}"" /t REG_SZ /d ""\""{app}\{#AppExe}\"" --tray"" /f"; Tasks: startup; Flags: runhidden runasoriginaluser waituntilterminated
 
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-restore"; RunOnceId: "RestoreTouchBar"; Flags: waituntilterminated
@@ -78,7 +80,7 @@ var
 
 procedure InitializeWizard;
 begin
-  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), 'Downloading drivers from their official releasesâ€¦', nil);
+  DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), 'Downloading drivers from their official releases...', nil);
 end;
 
 function TaskDescriptionNote(): String;
@@ -174,7 +176,7 @@ begin
   if not FileExists(Source) then begin Log('applesmc.sys not found; keeping Macs Fan Control'); exit; end;
   ForceDirectories(ExtractFileDir(Target));
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  if not FileCopy(Source, Target, False) then begin MsgBox('Could not copy the SMC driver; Macs Fan Control was kept.', mbError, MB_OK); exit; end;
+  if not CopyFile(Source, Target, False) then begin MsgBox('Could not copy the SMC driver; Macs Fan Control was kept.', mbError, MB_OK); exit; end;
   if FileExists(Uninstaller) then
   begin
     ExtractTemporaryFile('install-mfc-hidden.ps1');
@@ -209,6 +211,16 @@ begin
     MsgBox('Some Apple drivers failed to install. Details: ' + ExpandConstant('{commonappdata}\openbootcamp\apple-drivers.log'), mbInformation, MB_OK);
 end;
 
+// An earlier install already kept the driver: no need to fetch and remove Macs Fan Control again.
+function HaveOwnDriver: Boolean;
+var
+  Owns: Cardinal;
+begin
+  Result := RegQueryDWordValue(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver', Owns) and (Owns = 1)
+    and FileExists(ExpandConstant('{app}\driver\applesmc.sys'))
+    and RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\AppleSMC');
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -217,7 +229,7 @@ begin
     DownloadPage.Clear;
     if WizardIsTaskSelected('pawnio') then
       DownloadPage.Add('{#PawnUrl}', 'PawnIO_setup.exe', '{#PawnHash}');
-    if WizardIsTaskSelected('mfc') then
+    if WizardIsTaskSelected('mfc') and not HaveOwnDriver then
       DownloadPage.Add('{#MfcUrl}', 'macsfancontrol_setup.exe', '{#MfcHash}');
     DownloadPage.Show;
     try
