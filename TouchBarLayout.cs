@@ -71,7 +71,14 @@ internal sealed class TouchBarLayout
 
     internal static TouchBarLayout Default()
     {
-        return new TouchBarLayout { Main = TouchBarKey.List(SystemPreset), Fn = TouchBarKey.List(FunctionPreset) };
+        var layout = new TouchBarLayout { Main = TouchBarKey.List(SystemPreset), Fn = TouchBarKey.List(FunctionPreset) };
+        if (MacModels.PhysicalEscape)
+        {
+            // 16-inch 2019 and 13-inch 2020 have a real esc key: macOS leaves it off the Touch Bar.
+            layout.Main.RemoveAll(k => k.Action == TouchBarActions.Esc);
+            layout.Fn.RemoveAll(k => k.Action == TouchBarActions.Esc);
+        }
+        return layout;
     }
 
     internal TouchBarLayout Clone()
@@ -317,6 +324,8 @@ internal sealed class TouchBarLayout
             float l = strip.Left + (float)(strip.Width * e[i]), r = strip.Left + (float)(strip.Width * e[i + 1]);
             cells[i] = new RectangleF(l, strip.Top, r - l, strip.Height);
         }
+        if (keys.Count > 1 && keys[0].Action == TouchBarActions.Esc)
+            cells[0].Width -= strip.Width * 0.014f;   // esc stands apart from the rest, as on macOS
         return cells;
     }
 
@@ -394,7 +403,11 @@ internal static class TouchBarRenderer
                             g.DrawRectangle(pen, key.X, key.Y, key.Width, key.Height);
                     continue;
                 }
-                if (kind != TouchBarKind.Widget && !(item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label)))
+                bool fkey = item.Action >= TouchBarActions.F1 && item.Action <= TouchBarActions.F12 && String.IsNullOrEmpty(item.Label);
+                if (fkey)
+                    // macOS draws the function row as lighter, slightly shorter keys.
+                    DrawKey(g, RectangleF.Inflate(key, 0, -key.Height * 0.06f), radius, amount, highlight, k, FKeyIdle);
+                else if (kind != TouchBarKind.Widget && !(item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label)))
                     DrawKey(g, key, radius, amount, highlight, k);
                 try { DrawContent(g, key, item, font, hardware); }
                 catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Key draw failed: " + ex.Message); }   // one bad key must not stop the bar
@@ -416,9 +429,16 @@ internal static class TouchBarRenderer
     // Flat key like the stock Touch Bar: one solid gray, lighter while pressed.
     private static readonly Color KeyIdle = Color.FromArgb(66, 66, 69), KeyDown = Color.FromArgb(118, 118, 122);
 
+    private static readonly Color FKeyIdle = Color.FromArgb(92, 92, 96);
+
     private static void DrawKey(Graphics g, RectangleF key, float radius, float pressed, bool highlight, float k)
     {
-        Color idle = highlight ? Color.FromArgb(84, 84, 88) : KeyIdle;
+        DrawKey(g, key, radius, pressed, highlight, k, KeyIdle);
+    }
+
+    private static void DrawKey(Graphics g, RectangleF key, float radius, float pressed, bool highlight, float k, Color baseColor)
+    {
+        Color idle = highlight ? Color.FromArgb(84, 84, 88) : baseColor;
         pressed = Math.Max(0, Math.Min(1, pressed));
         Theme.FillRound(g, Color.FromArgb(
             (int)(idle.R + (KeyDown.R - idle.R) * pressed),
@@ -623,7 +643,7 @@ internal static class TouchBarRenderer
         // F1-F12 and esc: one short word, drawn as large as the key height allows.
         if (!both && String.IsNullOrEmpty(item.Label) && (action == TouchBarActions.Esc || (action >= TouchBarActions.F1 && action <= TouchBarActions.F12)))
         {
-            float px = key.Height * 0.46f;   // one size for esc and every F key, like macOS
+            float px = key.Height * 0.34f;   // one small size for esc and every F key, like macOS
             using (var big = new Font("Segoe UI", px, FontStyle.Regular, GraphicsUnit.Pixel))
             {
                 while (px > 8 && TextRenderer.MeasureText(g, text, big, Size.Empty, TextFormatFlags.NoPadding).Width > key.Width - key.Height * 0.4f)

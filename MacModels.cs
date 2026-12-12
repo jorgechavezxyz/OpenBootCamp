@@ -146,6 +146,12 @@ internal static class MacModels
     }
 
     // Known models from the table; any other Mac gets a description built from its identifier.
+    // Models with a physical esc key beside the Touch Bar.
+    internal static bool PhysicalEscape
+    {
+        get { MacModel m = Current; return m != null && m.Id != null && m.Id.StartsWith("MacBookPro16,", StringComparison.OrdinalIgnoreCase); }
+    }
+
     internal static MacModel Current
     {
         get
