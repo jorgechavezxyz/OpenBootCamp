@@ -425,7 +425,7 @@ internal static class TouchBarRenderer
     }
 
     // Flat key like the stock Touch Bar: one solid gray, lighter while pressed.
-    private static readonly Color KeyIdle = Color.FromArgb(66, 66, 69), KeyDown = Color.FromArgb(118, 118, 122);
+    private static readonly Color KeyIdle = Color.FromArgb(122, 122, 124), KeyDown = Color.FromArgb(172, 172, 174);   // Apple's function-row grey
 
     private static readonly Color FKeyIdle = Color.FromArgb(122, 122, 124);
 
