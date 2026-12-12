@@ -250,6 +250,19 @@ internal sealed partial class ControlPanel
 
         PowerState p = PowerClient.Get();
         add(p.Available, "CPU power control", p.Available ? MacModels.Power.Name : (p.Error ?? "Unavailable"));
+        if (p.Available)
+        {
+            double[] fw = PowerClient.Firmware();
+            if (fw != null && fw[0] > 0)
+            {
+                bool limiting = fw[0] < p.Pl1 - 0.5 || (fw[1] > 0 && fw[1] < p.Pl2 - 0.5);
+                add(!limiting, "Firmware limit", fw[0].ToString("0") + " / " + (fw[1] > 0 ? fw[1].ToString("0") : "-") + " W: "
+                    + (limiting ? "below openbootcamp's, so the firmware is holding the CPU back" : "above openbootcamp's, not limiting"));
+            }
+            if (fw != null)
+                add(fw[2] == 0, "BD PROCHOT", fw[2] == 0 ? "No external throttling since startup"
+                    : "The Mac has forced the CPU to slow down (battery, charger or temperature protection)");
+        }
 
         bool mfc = MfcSmc.Available();
         bool pawn = !CoolingHardware.DriverMissing() && CoolingHardware.FindModule() != null;

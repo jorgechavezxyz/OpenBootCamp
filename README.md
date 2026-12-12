@@ -72,7 +72,7 @@ openbootcamp is a small tray app plus a background service (`T2TouchBar`), so da
 ```
 
 - **Fans and SMC** — talks to the Mac's System Management Controller through the signed Apple SMC driver from Macs Fan Control. T2 Macs use the fan mode keys; older Macs use the force-bits method.
-- **CPU power** — writes `MSR_PKG_POWER_LIMIT` (0x610) through [PawnIO](https://github.com/namazso/PawnIO.Setup)'s signed IntelMSR module, reads package energy from 0x611 and the CPU's rated TDP from 0x614, and applies the limits again after sleep.
+- **CPU power** — writes `MSR_PKG_POWER_LIMIT` (0x610) through [PawnIO](https://github.com/namazso/PawnIO.Setup)'s signed IntelMSR module, reads package energy from 0x611 and the CPU's rated TDP from 0x614, and applies the limits again after sleep. It also reads (never writes) the firmware's memory-mapped limit through the signed IntelMCHBAR module and watches for BD PROCHOT throttling; both show in Tools → System check.
 - **Touch Bar** — binds the display to Microsoft's in-box `usbser.sys` and draws frames with Apple's DFR protocol; touch input comes from the HID digitizer and Fn state from Apple's keyboard driver trace.
 - **Charge limit** — SMC key `BCLM`.
 - **Restart in macOS** — writes `efi-boot-next` to Apple's NVRAM variables, byte-for-byte what Boot Camp writes.

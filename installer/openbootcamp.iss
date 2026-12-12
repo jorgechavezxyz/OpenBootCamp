@@ -43,6 +43,7 @@ LicenseFile={#Root}\LICENSE.txt
 [Files]
 Source: "{#Out}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Out}\IntelMSR.bin"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Out}\IntelMCHBAR.bin"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install-mfc-hidden.ps1"; Flags: dontcopy

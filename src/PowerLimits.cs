@@ -51,6 +51,13 @@ internal sealed class PowerLimitsService : IDisposable
 {
     internal const string PipeName = "openbootcamp.power";
     private const string ModuleHash = "30A5A302283DE1E080DFEE99E686ECA91D7E53E911095CB91A320FB961F1CE12";
+    // PawnIO's signed IntelMCHBAR module (PawnIO.Modules 0.2.12): read-only use, to watch the firmware's
+    // own memory-mapped power limit (MCHBAR 0x59A0). The CPU obeys the lower of it and MSR 0x610.
+    private const string MchbarHash = "3F82B832D99B4AAC37D2A20FDB7C9BAA2A3BC0488612C9019C9484EB0E8A6EAE";
+    private SafeFileHandle mchbar;
+    private bool mchbarFailed;
+    private double firmwarePl1 = -1, firmwarePl2 = -1;   // -1: unknown
+    private bool prochotSeen, firmwareBelowLogged;
     private const uint PawnType = 41394u << 16, LoadModule = PawnType | (0x821u << 2), Execute = PawnType | (0x841u << 2);
     private static readonly string Folder = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "openbootcamp");
@@ -131,15 +138,17 @@ internal sealed class PowerLimitsService : IDisposable
         }
     }
 
-    private static byte[] FindModule()
+    private static byte[] FindModule() { return FindModule("IntelMSR.bin", ModuleHash); }
+
+    private static byte[] FindModule(string name, string hash)
     {
         foreach (string dir in new[] { AppDomain.CurrentDomain.BaseDirectory, Folder })
         {
-            string path = Path.Combine(dir, "IntelMSR.bin");
+            string path = Path.Combine(dir, name);
             if (!File.Exists(path)) continue;
             byte[] bytes = File.ReadAllBytes(path);
             using (var sha = SHA256.Create())
-                if (BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "") == ModuleHash) return bytes;
+                if (BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "") == hash) return bytes;
         }
         return null;
     }
@@ -214,6 +223,7 @@ internal sealed class PowerLimitsService : IDisposable
                         PowerState s = Snapshot();
                         if (Math.Abs(s.Pl1 - wanted1) > 0.2 || Math.Abs(s.Pl2 - wanted2) > 0.2) Write(wanted1, wanted2);
                     }
+                    if (tick % 2 == 0) WatchFirmware();
                 }
                 catch (Exception ex) { error = ex.Message; }
             }
@@ -332,6 +342,8 @@ internal sealed class PowerLimitsService : IDisposable
                     wanted1 = a; wanted2 = b;
                     SaveSettings();
                 }
+                else if (p[0] == "firmware")
+                    return String.Format(CultureInfo.InvariantCulture, "firmware {0:0.###} {1:0.###} {2}", firmwarePl1, firmwarePl2, prochotSeen ? 1 : 0);
                 else if (p[0] == "reset")
                 {
                     Restore();
@@ -383,7 +395,12 @@ internal sealed class PowerLimitsService : IDisposable
         catch (Exception ex) { TouchBarLog.Write("Power: save failed: " + ex.Message); }
     }
 
-    private void CloseDriver() { if (driver != null) { driver.Dispose(); driver = null; } }
+    private void CloseDriver()
+    {
+        if (driver != null) { driver.Dispose(); driver = null; }
+        if (mchbar != null) { mchbar.Dispose(); mchbar = null; }
+        mchbarFailed = false;
+    }
 
     public void Dispose()
     {
@@ -396,14 +413,49 @@ internal sealed class PowerLimitsService : IDisposable
     private ulong ReadMsr(uint msr) { return Call("ioctl_read_msr", new ulong[] { msr }, 1)[0]; }
     private void WriteMsr(uint msr, ulong value) { Call("ioctl_write_msr", new ulong[] { msr, value }, 0); }
 
-    private ulong[] Call(string function, ulong[] args, int outputs)
+    // Reads the firmware's memory-mapped limit and the external-throttle (PROCHOT) flags. Read-only.
+    private void WatchFirmware()
+    {
+        try
+        {
+            ulong reasons = ReadMsr(0x64F), pkg = ReadMsr(0x1B1);
+            // 0x64F bit 0 / 16: PROCHOT status / log; 0x1B1 bit 2 / 3: package PROCHOT# event / log.
+            bool prochot = (reasons & 0x10001UL) != 0 || (pkg & 0xCUL) != 0;
+            if (prochot && !prochotSeen) TouchBarLog.Write("Power: BD PROCHOT throttling seen (0x64F=0x" + reasons.ToString("X") + ", 0x1B1=0x" + pkg.ToString("X") + ").");
+            prochotSeen |= prochot;
+        }
+        catch (Exception) { }
+        if (mchbar == null && !mchbarFailed)
+        {
+            byte[] module = FindModule("IntelMCHBAR.bin", MchbarHash);
+            var h = module == null ? null : CreateFile(@"\\?\GLOBALROOT\Device\PawnIO", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            uint r;
+            if (h != null && !h.IsInvalid && DeviceIoControl(h, LoadModule, module, (uint)module.Length, null, 0, out r, IntPtr.Zero)) mchbar = h;
+            else { if (h != null) h.Dispose(); mchbarFailed = true; return; }
+        }
+        if (mchbar == null) return;
+        try
+        {
+            ulong v = Call(mchbar, "ioctl_read_qword", new ulong[] { 0x59A0 }, 1)[0];
+            firmwarePl1 = ((v >> 15) & 1) != 0 ? (v & 0x7FFF) * powerUnit : -1;
+            firmwarePl2 = ((v >> 47) & 1) != 0 ? ((v >> 32) & 0x7FFF) * powerUnit : -1;
+            bool below = wanted1 > 0 && ((firmwarePl1 > 0 && firmwarePl1 < wanted1 - 0.5) || (firmwarePl2 > 0 && firmwarePl2 < wanted2 - 0.5));
+            if (below && !firmwareBelowLogged) TouchBarLog.Write("Power: the firmware limit (" + firmwarePl1 + " / " + firmwarePl2 + " W) is below ours.");
+            firmwareBelowLogged = below;
+        }
+        catch (Exception) { firmwarePl1 = firmwarePl2 = -1; }
+    }
+
+    private ulong[] Call(string function, ulong[] args, int outputs) { return Call(driver, function, args, outputs); }
+
+    private static ulong[] Call(SafeFileHandle handle, string function, ulong[] args, int outputs)
     {
         var input = new byte[32 + 8 * args.Length];
         Encoding.ASCII.GetBytes(function).CopyTo(input, 0);
         for (int i = 0; i < args.Length; i++) BitConverter.GetBytes(args[i]).CopyTo(input, 32 + 8 * i);
         var output = new byte[8 * Math.Max(1, outputs)];
         uint returned;
-        if (!DeviceIoControl(driver, Execute, input, (uint)input.Length, output, (uint)output.Length, out returned, IntPtr.Zero))
+        if (!DeviceIoControl(handle, Execute, input, (uint)input.Length, output, (uint)output.Length, out returned, IntPtr.Zero))
             throw new InvalidOperationException(function + " failed (" + Marshal.GetLastWin32Error() + ").");
         var values = new ulong[outputs];
         for (int i = 0; i < outputs; i++) values[i] = BitConverter.ToUInt64(output, 8 * i);
@@ -437,6 +489,19 @@ internal static class PowerClient
     }
 
     // Automatic Wi-Fi recovery switch (kept by the service). null = service unavailable.
+    // The firmware's own power limit (-1 = unknown) and whether BD PROCHOT has throttled the CPU. Null: no answer.
+    internal static double[] Firmware()
+    {
+        try
+        {
+            string[] p = Raw("firmware").Split(' ');
+            if (p.Length == 4 && p[0] == "firmware")
+                return new[] { Double.Parse(p[1], CultureInfo.InvariantCulture), Double.Parse(p[2], CultureInfo.InvariantCulture), Double.Parse(p[3], CultureInfo.InvariantCulture) };
+        }
+        catch (Exception) { }
+        return null;
+    }
+
     internal static bool? WifiRecovery(bool? set)
     {
         try

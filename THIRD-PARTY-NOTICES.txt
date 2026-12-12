@@ -1,6 +1,6 @@
 openbootcamp includes or downloads the following third-party components.
 
-== IntelMSR.bin (bundled) and AppleT2Smc.bin (downloaded) — PawnIO.Modules, https://github.com/namazso/PawnIO.Modules
+== IntelMSR.bin and IntelMCHBAR.bin (bundled) and AppleT2Smc.bin (downloaded) — PawnIO.Modules, https://github.com/namazso/PawnIO.Modules
 Licensed under the GNU LGPL 2.1. Source: https://github.com/namazso/PawnIO.Modules
 
 == PawnIO driver (downloaded by the installer if selected) — https://github.com/namazso/PawnIO.Setup
