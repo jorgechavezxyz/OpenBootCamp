@@ -43,10 +43,14 @@ internal static class Theme
         lock (fonts)
         {
             Font font;
-            if (!fonts.TryGetValue(key, out font)) fonts[key] = font = new Font(family, size);
+            if (!fonts.TryGetValue(key, out font)) fonts[key] = font = new Font(family, size * Density);
             return font;
         }
     }
+
+    // Compact density (like G-Helper): everything is drawn at this fraction of the Windows
+    // default size, text included, so the window takes less of the screen at high scaling.
+    internal const float Density = 0.8f;
 
     internal static float Scale
     {
@@ -54,7 +58,7 @@ internal static class Theme
         {
             if (scale <= 0)
                 using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
-                    scale = Math.Max(1f, g.DpiX / 96f);
+                    scale = Math.Max(1f, g.DpiX / 96f) * Density;
             return scale;
         }
     }
@@ -253,7 +257,7 @@ internal sealed class Header : UiControl
         }
         TextRenderer.DrawText(g, Text, Font, new Rectangle(x, 0, Width - x, Height), Theme.Text,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
-        using (var font = new Font("Segoe UI", DetailSize))
+        using (var font = new Font("Segoe UI", DetailSize * Theme.Density))
             TextRenderer.DrawText(g, Detail, font, new Rectangle(0, 0, Width, Height), Theme.Text,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPrefix);
     }

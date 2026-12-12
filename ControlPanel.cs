@@ -211,7 +211,7 @@ internal sealed partial class ControlPanel : Form
     {
         this.preview = preview;
         coolingSupported = String.Equals(manufacturer, "Apple Inc.", StringComparison.OrdinalIgnoreCase);   // every Intel Mac
-        Text = "openbootcamp — " + FriendlyModel(model);
+        Text = "openbootcamp";   // the model is shown in the header
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;

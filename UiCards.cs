@@ -53,13 +53,13 @@ internal sealed class Hero : UiControl
         float size = S(40);
         if (logo != null) g.DrawImage(logo, 0, S(2), size, size);
         float x = size + S(10);
-        using (var title = new Font("Segoe UI Semibold", 13f))
+        using (var title = new Font("Segoe UI Semibold", 13f * Theme.Density))
             TextRenderer.DrawText(g, "openbootcamp", title, new Point((int)x, (int)S(1)), Theme.Text, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-        using (var sub = new Font("Segoe UI", 8.5f))
+        using (var sub = new Font("Segoe UI", 8.5f * Theme.Density))
             TextRenderer.DrawText(g, model, sub, new Point((int)x, (int)S(26)), Theme.Muted, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
 
         // Pills, right-aligned, stacked in one row.
-        using (var font = new Font("Segoe UI Semibold", 8.5f))
+        using (var font = new Font("Segoe UI Semibold", 8.5f * Theme.Density))
         {
             float right = Width - 1, h = S(22), top = (S(44) - h) / 2;
             for (int i = stats.Length - 1; i >= 0; i--)

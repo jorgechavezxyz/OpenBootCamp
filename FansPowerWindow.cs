@@ -77,7 +77,7 @@ internal sealed class FanCurveChart : UiControl
         Theme.FillRound(g, Theme.Card, new RectangleF(0, 0, Width - 1, Height - 1), S(8));
         TextRenderer.DrawText(g, Text, Font, new Rectangle(0, (int)S(8), Width, (int)S(22)), Theme.Text, TextFormatFlags.HorizontalCenter);
         Rectangle plot = Plot();
-        using (var small = new Font("Segoe UI", 9f))
+        using (var small = new Font("Segoe UI", 9f * Theme.Density))
         using (var grid = new Pen(Color.FromArgb(62, 62, 62)))
         {
             for (int v = 0; v <= 100; v += 25)
