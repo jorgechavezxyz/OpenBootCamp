@@ -50,7 +50,8 @@ internal static class TouchBarWinUsb
                 if (!Response(info, 0x47494e46) || BitConverter.ToUInt32(info, 32) != TouchBarDisplay.Width
                     || BitConverter.ToUInt32(info, 36) != TouchBarDisplay.Height
                     || BitConverter.ToUInt32(info, 53) != 0x52474241)
-                    throw new IOException("Touch Bar returned an unexpected display format.");
+                    throw new IOException("The Touch Bar reported a " + BitConverter.ToUInt32(info, 32) + " x " + BitConverter.ToUInt32(info, 36)
+                        + " display; openbootcamp expected " + TouchBarDisplay.Width + " x " + TouchBarDisplay.Height + " for this Mac.");
 
                 Write(usb, output, Command(0x52454459), "Send REDY");
                 if (frame == null)

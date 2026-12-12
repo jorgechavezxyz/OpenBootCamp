@@ -91,7 +91,7 @@ internal sealed class FanCurveChart : UiControl
             {
                 int x = PointX(plot, i);
                 g.DrawLine(grid, x, plot.Top, x, plot.Bottom);
-                TextRenderer.DrawText(g, Temperatures[i].ToString(), small, new Rectangle(x - (int)S(20), plot.Bottom + (int)S(6), (int)S(40), (int)S(18)), Theme.Muted,
+                TextRenderer.DrawText(g, Units.Axis(Temperatures[i]), small, new Rectangle(x - (int)S(20), plot.Bottom + (int)S(6), (int)S(40), (int)S(18)), Theme.Muted,
                     TextFormatFlags.HorizontalCenter);
             }
         }
@@ -197,14 +197,14 @@ internal sealed partial class ControlPanel
             // ── Fan curves ──
             Place(dialog, new Header("", "Fan Curves"), R, 16, RW, 30);
             var draft = new[] { (int[])fanCurves[0].Clone(), (int[])fanCurves[1].Clone() };
-            var fan1 = Place(dialog, new FanCurveChart("Fan 1 Profile, % / °C", draft[0], Theme.Accent), R, 54, RW, 236);
-            var fan2 = Place(dialog, new FanCurveChart("Fan 2 Profile, % / °C", draft[1], Theme.Red), R, 300, RW, 236);
+            var fan1 = Place(dialog, new FanCurveChart("Fan 1 Profile, % / " + Units.Suffix, draft[0], Theme.Accent), R, 54, RW, 236);
+            var fan2 = Place(dialog, new FanCurveChart("Fan 2 Profile, % / " + Units.Suffix, draft[1], Theme.Red), R, 300, RW, 236);
             var link = Place(dialog, new Check("Same curve for both fans"), R, 538, RW, 26);
             int fanCount = CoolingHardware.KnownFans > 0 ? CoolingHardware.KnownFans : MacModels.Current.Fans;
             if (fanCount == 1)
             {
                 // One fan: one curve, full height. The second curve mirrors it (the worker takes two).
-                fan1.Text = fan1.AccessibleName = "Fan Profile, % / °C";
+                fan1.Text = fan1.AccessibleName = "Fan Profile, % / " + Units.Suffix;
                 fan1.Height = 538 - 54 - 10;
                 fan2.Visible = link.Visible = false;
                 link.Checked = true;
@@ -213,7 +213,7 @@ internal sealed partial class ControlPanel
             {
                 // Fans 3 and up follow the second curve: say so, and start with one curve for all.
                 link.Text = "Same curve for all fans";
-                fan2.Text = fan2.AccessibleName = "Fans 2–" + fanCount + " Profile, % / °C";
+                fan2.Text = fan2.AccessibleName = "Fans 2–" + fanCount + " Profile, % / " + Units.Suffix;
                 link.Checked = true;
             }
 

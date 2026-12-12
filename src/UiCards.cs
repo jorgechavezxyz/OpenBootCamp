@@ -154,7 +154,7 @@ internal sealed partial class ControlPanel
     {
         if (hero == null || hero.IsDisposed) return;
         string temp = lastCoolingReading != null && lastCoolingReading.Temperature.HasValue
-            ? lastCoolingReading.Temperature.Value.ToString("N0") + " °C" : null;
+            ? Units.Format(lastCoolingReading.Temperature.Value) : null;
         string watts = tdp != null && tdp.Available && tdp.Watts >= 0 ? tdp.Watts.ToString("N1") + " W" : null;
         PowerStatus p = SystemInformation.PowerStatus;
         string battery = p.BatteryLifePercent <= 1 && p.BatteryChargeStatus != BatteryChargeStatus.NoSystemBattery
@@ -218,14 +218,15 @@ internal static class TurtleMask
 
 internal sealed partial class ControlPanel
 {
-    private void RestartInMacOS()
+    private void RestartInto(MacBoot.Target target)
     {
-        if (MessageBox.Show(this, "Restart into macOS now?\n\nSave your work first. The Mac starts macOS once; Windows stays the default startup disk.",
-                "Restart in macOS", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        if (MessageBox.Show(this, "Restart into " + target.Name + " now?\n\nSave your work first. The Mac starts it once; Windows stays the default startup disk.",
+                "Startup Disk", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
+        string args = "--restart-macos " + target.Partition.ToString("D") + (target.File != null ? " \"" + target.File + "\"" : "");
         try
         {
-            using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, "--restart-macos")
+            using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, args)
                 { UseShellExecute = true, Verb = "runas" })) { }
         }
         catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode != 1223) status.Text = ex.Message; }   // 1223 = UAC canceled

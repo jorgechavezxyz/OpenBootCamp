@@ -294,7 +294,7 @@ internal sealed class TouchBarLayout
     // A leading esc key is 64 pt of the 1085 pt bar, followed by a 16 pt gap, as on macOS, so it
     // does not jump when the Fn layer replaces the normal one. Its cell includes the gap (touches
     // there still hit esc); the renderer draws the key over the first 64 pt only.
-    internal const double EscKey = 64 / 1085.0, EscGap = 16 / 1085.0, EscShare = EscKey + EscGap;
+    internal static readonly double EscKey = 128.0 / TouchBarDisplay.Width, EscGap = 32.0 / TouchBarDisplay.Width, EscShare = EscKey + EscGap;   // 64 + 16 pt
 
     // Left edges of each key and the right edge of the last, from 0 to 1.
     internal static double[] Edges(IList<TouchBarKey> keys)
@@ -734,18 +734,18 @@ internal static class TouchBarSnapshot
         for (int a = 1; a < TouchBarActions.Names.Length && everyKey.Count < 16; a++)
             if (TouchBarActions.Glyphs[a] != null) everyKey.Add(new TouchBarKey(a));
         rows.Add(Tuple.Create((IList<TouchBarKey>)everyKey, new TouchBarState()));
-        using (var sheet = new Bitmap(2170, rows.Count * 72))
+        using (var sheet = new Bitmap(TouchBarDisplay.Width, rows.Count * 72))
         {
             using (Graphics g = Graphics.FromImage(sheet))
             {
                 g.Clear(Color.FromArgb(45, 45, 45));
                 for (int i = 0; i < rows.Count; i++)
-                    using (var frame = new Bitmap(2170, 60))
+                    using (var frame = new Bitmap(TouchBarDisplay.Width, 60))
                     {
                         using (Graphics f = Graphics.FromImage(frame))
                         {
                             f.Clear(Color.Black);
-                            TouchBarRenderer.Draw(f, new Rectangle(0, 0, 2170, 60), rows[i].Item1, rows[i].Item2, true);
+                            TouchBarRenderer.Draw(f, new Rectangle(0, 0, TouchBarDisplay.Width, 60), rows[i].Item1, rows[i].Item2, true);
                         }
                         g.DrawImage(frame, 0, i * 72 + 6);
                     }

@@ -23,12 +23,55 @@ internal static class MacBoot
     {
         internal int Disk, Number;
         internal Guid Partition;
-        internal long StartLba, SizeLba;
+        internal long StartLba, SizeLba, Bytes;
+        internal string Name = "macOS";
+        internal string File;     // null: the firmware finds the loader itself (macOS); else a loader path such as \EFI\fedora\shimx64.efi
+        internal bool MacOS;
+        public override string ToString() { return Name; }
     }
 
     // The macOS partition on this Mac (APFS container or HFS+ volume), or null.
     internal static Target Find()
     {
+        foreach (Target t in Partitions()) if (t.MacOS) return t;
+        return null;
+    }
+
+    // What the Mac can start: each macOS partition (APFS before HFS+), then the other operating
+    // systems the firmware has entries for (Linux, other Windows installs). Reading firmware entries
+    // needs administrator rights; without them only macOS partitions are listed.
+    internal static List<Target> Choices()
+    {
+        var list = new List<Target>();
+        List<Target> parts = Partitions();
+        foreach (Target t in parts) if (t.MacOS) list.Add(t);
+        try
+        {
+            foreach (StartupEntry e in StartupFirmware.ReadEntries())
+            {
+                if (e.Partition == Guid.Empty || String.IsNullOrEmpty(e.FilePath)) continue;
+                string file = e.FilePath;
+                if (file.EndsWith(@"\System\Library\CoreServices\boot.efi", StringComparison.OrdinalIgnoreCase)) continue;   // macOS: listed above
+                if (file.IndexOf(@"\EFI\Microsoft\", StringComparison.OrdinalIgnoreCase) >= 0 && e.Description.IndexOf("Windows", StringComparison.OrdinalIgnoreCase) >= 0) continue;   // this Windows
+                Target p = parts.Find(x => x.Partition == e.Partition);
+                if (p == null) continue;   // not on the internal disk
+                list.Add(new Target { Disk = p.Disk, Number = p.Number, Partition = p.Partition, StartLba = p.StartLba, SizeLba = p.SizeLba,
+                    Name = e.Description.Trim().Length > 0 ? e.Description.Trim() : file, File = file });
+            }
+        }
+        catch (Exception ex) { TouchBarLog.Write("Startup entries: " + ex.Message); }
+        int macs = 0;
+        foreach (Target t in list) if (t.MacOS) macs++;
+        if (macs > 1)
+            foreach (Target t in list)
+                if (t.MacOS) t.Name = "macOS on partition " + t.Number + " (" + (t.Bytes / 1000000000L) + " GB)";
+        return list;
+    }
+
+    // Every partition on the disk Windows runs from; macOS ones marked.
+    private static List<Target> Partitions()
+    {
+        var all = new List<Target>();
         try
         {
             // Only the disk Windows runs from: the firmware path we build points at that disk's controller,
@@ -37,14 +80,14 @@ internal static class MacBoot
             using (var disks = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT Number, LogicalSectorSize FROM MSFT_Disk WHERE IsBoot = TRUE"))
                 foreach (ManagementObject d in disks.Get())
                     using (d) sectors[Convert.ToUInt32(d["Number"])] = Convert.ToInt64(d["LogicalSectorSize"]);
-            Target hfs = null;
+            int apfs = 0;
             using (var parts = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage",
                 "SELECT DiskNumber, PartitionNumber, Guid, GptType, Offset, Size FROM MSFT_Partition"))
                 foreach (ManagementObject p in parts.Get())
                     using (p)
                     {
                         Guid type, id;
-                        if (!Guid.TryParse(Convert.ToString(p["GptType"]), out type) || (type != Apfs && type != Hfs)) continue;
+                        if (!Guid.TryParse(Convert.ToString(p["GptType"]), out type)) continue;
                         if (!Guid.TryParse(Convert.ToString(p["Guid"]), out id)) continue;
                         uint disk = Convert.ToUInt32(p["DiskNumber"]);
                         long sector;
@@ -52,20 +95,25 @@ internal static class MacBoot
                         var found = new Target
                         {
                             Disk = (int)disk, Number = Convert.ToInt32(p["PartitionNumber"]), Partition = id,
-                            StartLba = Convert.ToInt64(p["Offset"]) / sector, SizeLba = Convert.ToInt64(p["Size"]) / sector
+                            StartLba = Convert.ToInt64(p["Offset"]) / sector, SizeLba = Convert.ToInt64(p["Size"]) / sector,
+                            MacOS = type == Apfs || type == Hfs, Bytes = Convert.ToInt64(p["Size"])
                         };
-                        if (type == Apfs) return found;   // modern macOS; an HFS+ volume is only a fallback
-                        if (hfs == null) hfs = found;
+                        if (type == Apfs) all.Insert(apfs++, found);   // modern macOS first; HFS+ only after
+                        else all.Add(found);
                     }
-            return hfs;
         }
-        catch (Exception ex) { TouchBarLog.Write("macOS partition lookup: " + ex.Message); }
-        return null;
+        catch (Exception ex) { TouchBarLog.Write("Partition lookup: " + ex.Message); }
+        return all;
     }
 
     // efi-boot-next-data: the controller path the firmware already stored (everything before its
     // HD node), then an HD node for the partition and the end node.
     internal static byte[] DevicePath(byte[] existing, int number, long startLba, long sizeLba, Guid partition)
+    {
+        return DevicePath(existing, number, startLba, sizeLba, partition, null);
+    }
+
+    internal static byte[] DevicePath(byte[] existing, int number, long startLba, long sizeLba, Guid partition, string file)
     {
         int hd = -1;
         for (int i = 0; i + 4 <= existing.Length; )
@@ -85,33 +133,66 @@ internal static class MacBoot
         path.AddRange(partition.ToByteArray());
         path.Add(0x02);   // GPT
         path.Add(0x02);   // GUID signature
+        if (!String.IsNullOrEmpty(file))
+        {
+            // Media file path node: the loader on that partition (UTF-16, NUL-terminated).
+            byte[] name = Encoding.Unicode.GetBytes(file + "\0");
+            path.AddRange(new byte[] { 0x04, 0x04 });
+            path.AddRange(BitConverter.GetBytes((ushort)(4 + name.Length)));
+            path.AddRange(name);
+        }
         path.AddRange(new byte[] { 0x7F, 0xFF, 0x04, 0x00 });
         return path.ToArray();
     }
 
     internal static byte[] Xml(Guid partition, int disk, int number)
     {
+        return Xml(partition, disk, number, null);
+    }
+
+    // As bless writes it; a loader file adds a MediaFilePath entry.
+    internal static byte[] Xml(Guid partition, int disk, int number, string file)
+    {
         string xml = "<array><dict><key>IOMatch</key><dict><key>IOProviderClass</key><string>IOMedia</string>"
             + "<key>IOPropertyMatch</key><dict><key>UUID</key><string>" + partition.ToString().ToUpperInvariant()
-            + "</string></dict></dict><key>BLLastBSDName</key><string>disk" + disk + "s" + number + "</string></dict></array>";
+            + "</string></dict></dict><key>BLLastBSDName</key><string>disk" + disk + "s" + number + "</string></dict>"
+            + (String.IsNullOrEmpty(file) ? "" : "<dict><key>IOEFIDevicePathType</key><string>MediaFilePath</string><key>Path</key><string>"
+                + System.Security.SecurityElement.Escape(file) + "</string></dict>")
+            + "</array>";
         var bytes = new byte[xml.Length + 1];
         Encoding.ASCII.GetBytes(xml).CopyTo(bytes, 0);
         return bytes;
     }
 
-    // Elevated (--restart-macos): queue macOS for the next boot only, then restart.
-    internal static int RunElevated()
+    // Elevated (--restart-macos [partition guid [loader path]]): queue that system for the next boot only, then restart.
+    internal static int RunElevated() { return RunElevated(null, null); }
+
+    internal static int RunElevated(string partition, string file)
     {
         bool queued = false;
         try
         {
-            Target t = Find();
-            if (t == null) throw new InvalidOperationException("macOS is not installed on this Mac.");
+            Target t;
+            if (partition == null) t = Find();
+            else
+            {
+                Guid id = new Guid(partition);
+                t = Partitions().Find(x => x.Partition == id);
+                if (t != null && !String.IsNullOrEmpty(file))
+                {
+                    // Only a loader the firmware itself lists for that partition.
+                    if (!Choices().Exists(c => c.Partition == id && String.Equals(c.File, file, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidOperationException("The firmware has no startup entry for " + file + ".");
+                    t.File = file;
+                }
+                else if (t != null && !t.MacOS) t = null;
+            }
+            if (t == null) throw new InvalidOperationException(partition == null ? "macOS is not installed on this Mac." : "That startup volume is no longer on this Mac.");
             EnablePrivilege();
             byte[] stored = Read("efi-boot-device-data") ?? Read("efi-boot-next-data");
             if (stored == null) throw new InvalidOperationException("The firmware has no stored startup disk to base the macOS path on.");
-            byte[] data = DevicePath(stored, t.Number, t.StartLba, t.SizeLba, t.Partition);
-            byte[] xml = Xml(t.Partition, 0, t.Number);
+            byte[] data = DevicePath(stored, t.Number, t.StartLba, t.SizeLba, t.Partition, t.File);
+            byte[] xml = Xml(t.Partition, 0, t.Number, t.File);
             queued = true;
             // Data first, then the name that makes the firmware use it.
             Write("efi-boot-next-data", data);

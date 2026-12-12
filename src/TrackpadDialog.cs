@@ -41,7 +41,7 @@ internal sealed partial class ControlPanel
                     current = await Task.Run((Func<TrackpadPackage>)TrackpadPackage.Detect);
                     if (dialog.IsDisposed)
                         return;
-                    details.Text = current == null ? "No supported A1989 USB trackpad detected."
+                    details.Text = current == null ? "No supported trackpad found. This tool is for the USB trackpad of the 13-inch 2018–2019 MacBook Pro (A1989); other Macs keep Apple's Boot Camp trackpad driver."
                         : current.Report + Environment.NewLine + "Candidate: Microsoft-signed upstream Precision Touchpad driver.";
                     prepare.Enabled = settings.Enabled = current != null;
                     backup.Enabled = current != null && !String.IsNullOrWhiteSpace(current.Inf);

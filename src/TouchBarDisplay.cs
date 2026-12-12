@@ -11,11 +11,14 @@ using Microsoft.Win32.SafeHandles;
 // then 3 bytes per pixel, column by column from the left, each column from the bottom row up.
 internal static class TouchBarDisplay
 {
-    internal const int Width = 2170;
+    // 2170 x 60 on Macs with a Touch Bar esc key; 2008 x 60 (1004 pt) on the 16-inch 2019 and
+    // 13-inch 2020, which have a physical esc key and a shorter panel. The display reports its size,
+    // and the serial and WinUSB paths check it against this.
+    internal static readonly int Width = MacModels.PhysicalEscape ? 2008 : 2170;
     internal const int Height = 60;
     internal const int HeaderSize = 16;
     internal const int ColumnBytes = Height * 3;
-    internal const int FrameBytes = HeaderSize + Width * ColumnBytes;
+    internal static readonly int FrameBytes = HeaderSize + Width * ColumnBytes;
     internal const uint UpdateFrame = 0x8086a004;
     internal const uint ClearFrame = 0x8086a008;
     internal const uint QueryFnKey = 0x80866010;   // CTL_CODE(0x8086, 0x804, METHOD_BUFFERED, FILE_READ_DATA)
@@ -79,7 +82,7 @@ internal static class TouchBarDisplay
         throw new InvalidOperationException("Windows device discovery error 0x" + result.ToString("X") + ".");
     }
 
-    // Encodes a 2170 x 60 image into a complete frame (header and pixels).
+    // Encodes a Width x 60 image into a complete frame (header and pixels).
     internal static byte[] Encode(Bitmap image)
     {
         var frame = new byte[FrameBytes];

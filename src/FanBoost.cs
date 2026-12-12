@@ -234,7 +234,7 @@ internal static partial class CoolingHardware
                     // Machine-readable reading first, so the window's RPM and temperature stay live.
                     progress(ReadingTag + (temperature ?? Double.NaN).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " "
                         + String.Join(" ", actual.Select(v => v.ToString("0", System.Globalization.CultureInfo.InvariantCulture))));
-                    progress((temperature.HasValue ? "CPU " + temperature.Value.ToString("N1") + " °C · " : "") +(count == 1 ? "Fan " : "Fans ") + Rpm(actual) + "."
+                    progress((temperature.HasValue ? "CPU " + Units.Format(temperature.Value, "N1") + " · " : "") +(count == 1 ? "Fan " : "Fans ") + Rpm(actual) + "."
                         + Environment.NewLine + (max ? "Max speed" : "Curve target" + (count == 1 ? " " : "s ")) + (max ? "" : Rpm(targets)) + (max ? " until you switch modes." : "."));
                 }
         }

@@ -1,0 +1,128 @@
+using System;
+using System.Drawing;
+using System.Globalization;
+using System.Windows.Forms;
+
+// Temperature units, saved per user: Celsius, Fahrenheit or both side by side.
+internal static class Units
+{
+    internal const int Celsius = 0, Fahrenheit = 1, Both = 2;
+    private const string Key = @"Software\openbootcamp";
+    private static int? mode;
+
+    internal static int Mode
+    {
+        get
+        {
+            if (!mode.HasValue)
+            {
+                try
+                {
+                    using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key))
+                    {
+                        object v = k == null ? null : k.GetValue("TemperatureUnits");
+                        mode = v is int && (int)v >= 0 && (int)v <= 2 ? (int)v : Celsius;
+                    }
+                }
+                catch (Exception) { mode = Celsius; }
+            }
+            return mode.Value;
+        }
+        set
+        {
+            mode = value;
+            try { using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Key)) k.SetValue("TemperatureUnits", value, Microsoft.Win32.RegistryValueKind.DWord); }
+            catch (Exception) { }
+        }
+    }
+
+    internal static double ToF(double c) { return c * 9 / 5 + 32; }
+
+    // "45 °C", "113 °F" or "45 °C / 113 °F".
+    internal static string Format(double celsius, string digits = "N0")
+    {
+        string c = celsius.ToString(digits, CultureInfo.CurrentCulture) + " °C";
+        string f = ToF(celsius).ToString(digits, CultureInfo.CurrentCulture) + " °F";
+        return Mode == Fahrenheit ? f : Mode == Both ? c + " / " + f : c;
+    }
+
+    // Axis labels on the fan curve chart.
+    internal static string Axis(int celsius)
+    {
+        int f = (int)Math.Round(ToF(celsius));
+        return Mode == Fahrenheit ? f.ToString(CultureInfo.CurrentCulture) : Mode == Both ? celsius + "/" + f : celsius.ToString(CultureInfo.CurrentCulture);
+    }
+
+    // "°C", "°F" or "°C / °F", for titles.
+    internal static string Suffix { get { return Mode == Fahrenheit ? "°F" : Mode == Both ? "°C / °F" : "°C"; } }
+}
+
+internal sealed partial class ControlPanel
+{
+    private void ShowSettings()
+    {
+        using (Form dialog = Theme.NewWindow("openbootcamp — Settings", 480, 470))
+        {
+            const int M = 20, W = 440;
+            Place(dialog, new Header("", "Settings"), M, 16, W, 30);
+            int y = 62;
+
+            Place(dialog, new Caption("Temperature units", 10, Theme.Muted), M, y, W, 22);
+            y += 26;
+            var units = Place(dialog, new Segmented("Celsius", "Fahrenheit", "Both"), M, y, W, 38);
+            units.SelectedIndex = Units.Mode;
+            units.SelectedChanged += delegate { Units.Mode = units.SelectedIndex; UpdateHero(); };
+            y += 54;
+
+            Place(dialog, new Caption("General", 10, Theme.Muted), M, y, W, 22);
+            y += 28;
+            var login = Place(dialog, new Check("Start openbootcamp when I sign in"), M, y, W, 28);
+            login.Checked = StartsOnLogin();
+            login.Enabled = !preview;
+            login.CheckedChanged += delegate { if (login.Checked != StartsOnLogin()) SetStartOnLogin(login.Checked); };
+            y += 36;
+            var refresh = Place(dialog, new Check("Refresh fan readings automatically"), M, y, W, 28);
+            refresh.Checked = autoRefreshCooling;
+            refresh.CheckedChanged += delegate { autoRefreshCooling = refresh.Checked; };
+            y += 36;
+            var bootcamp = Place(dialog, new Check("Close Apple's Boot Camp tray app while openbootcamp runs"), M, y, W, 28);
+            bootcamp.Checked = BlockBootCamp;
+            bootcamp.Enabled = !preview;
+            bootcamp.CheckedChanged += delegate { BlockBootCamp = bootcamp.Checked; if (BlockBootCamp) CloseConflictingApps(false); };
+            y += 30;
+            Place(dialog, new Caption("Turn off if you use it for keyboard backlight or function-key settings.", 9, Theme.Muted), M + 34, y, W - 34, 22);
+            y += 32;
+            var wifi = Place(dialog, new Check("Fix Wi-Fi automatically when the driver stops responding"), M, y, W, 28);
+            wifi.Checked = wifiRecoveryState == true;
+            wifi.Enabled = false;   // until the service answers
+            bool loading = true;
+            System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(null)).ContinueWith(t =>
+            {
+                if (dialog.IsDisposed) return;
+                try
+                {
+                    dialog.BeginInvoke((Action)delegate
+                    {
+                        wifiRecoveryState = t.Result;
+                        wifi.Checked = t.Result == true;
+                        wifi.Enabled = !preview && t.Result.HasValue;
+                        loading = false;
+                    });
+                }
+                catch (InvalidOperationException) { }
+            });
+            wifi.CheckedChanged += delegate
+            {
+                if (loading) return;
+                bool on = wifi.Checked;
+                wifiRecoveryState = on;
+                System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(on));
+            };
+            y += 50;
+
+            var close = Place(dialog, new FlatButton(null, "Done", true), M + W - 120, y, 120, 36);
+            close.Click += delegate { dialog.Close(); };
+            Theme.ShowScaled(dialog, this);
+        }
+    }
+}

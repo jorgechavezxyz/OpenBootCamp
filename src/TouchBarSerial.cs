@@ -46,7 +46,8 @@ internal sealed class TouchBarSerial : IDisposable
             byte[] info = Read(65, 3000);
             if (BitConverter.ToUInt32(info, 0) != 0x01140000 || BitConverter.ToUInt32(info, 16) != Information
                 || BitConverter.ToUInt32(info, 32) != TouchBarDisplay.Width || BitConverter.ToUInt32(info, 36) != TouchBarDisplay.Height)
-                throw new IOException("The Touch Bar returned an unexpected display format.");
+                throw new IOException("The Touch Bar reported a " + BitConverter.ToUInt32(info, 32) + " x " + BitConverter.ToUInt32(info, 36)
+                    + " display; openbootcamp expected " + TouchBarDisplay.Width + " x " + TouchBarDisplay.Height + " for this Mac.");
             Write(Command(Ready));
             Write(Command(ClearScreen));
             Thread.Sleep(50);

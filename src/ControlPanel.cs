@@ -134,7 +134,7 @@ internal sealed partial class ControlPanel : Form
         }
         if (args.Length > 0 && args[0] == "--restart-macos")
         {
-            Environment.ExitCode = MacBoot.RunElevated();
+            Environment.ExitCode = MacBoot.RunElevated(args.Length > 1 ? args[1] : null, args.Length > 2 ? args[2] : null);
             return;
         }
         if (args.Length > 0 && args[0] == "--touch-bar-service")
@@ -456,11 +456,24 @@ internal sealed partial class ControlPanel : Form
         awake.Disposed += delegate { KeepAwake.Changed -= onAwakeChanged; };
         showAwake();
         // Restart in macOS (right): one-time boot into macOS, the way Boot Camp and macOS `bless` do it.
-        var macos = Place(body, SmallButton("\uE7E8", "Restart in macOS"), M + (W + 6) / 2, y, (W - 6) / 2, 34);
+        // Startup Disk: like macOS's Startup Disk, a list of the systems this Mac can start.
+        var macos = Place(body, SmallButton("\uE7E8", "Startup Disk\u2026"), M + (W + 6) / 2, y, (W - 6) / 2, 34);
         macos.Enabled = !preview;
-        if (MacBoot.Find() == null)
-            macos.Unavailable = "macOS is not installed on this Mac.";
-        macos.Click += delegate { RestartInMacOS(); };
+        macos.Click += async delegate
+        {
+            var choices = await System.Threading.Tasks.Task.Run(() => MacBoot.Choices());
+            if (IsDisposed) return;
+            var menu = new ContextMenuStrip();
+            if (choices.Count == 0)
+                menu.Items.Add(new ToolStripMenuItem("No other startup volumes found") { Enabled = false });
+            menu.Items.Add(new ToolStripMenuItem("Restart once into:") { Enabled = false });
+            foreach (MacBoot.Target t in choices)
+            {
+                MacBoot.Target target = t;
+                menu.Items.Add(target.Name, null, delegate { RestartInto(target); });
+            }
+            menu.Show(macos, new Point(0, macos.Height));
+        };
         y += 34 + 10;
 
         // Check for updates: only when pressed; never automatic.
@@ -504,7 +517,7 @@ internal sealed partial class ControlPanel : Form
         var footer = new FlatButton[4];
         for (int i = 0; i < 4; i++)
             footer[i] = Place(body, SmallButton(glyphs[i], names[i]), M + i * (W + 6) / 4, y, (W + 6) / 4 - 6, 32);
-        footer[0].Click += delegate { ShowSettingsMenu(footer[0]); };
+        footer[0].Click += delegate { ShowSettings(); };
         footer[1].Click += delegate { ShowTools(); };
         footer[2].Click += delegate { ShowAbout(); };
         footer[3].Click += delegate { Quit(); };
@@ -720,13 +733,13 @@ internal sealed partial class ControlPanel : Form
             string average = (s.Length == 0 ? 0 : System.Linq.Enumerable.Average(s)).ToString("N0") + " RPM";
             string fans = s.Length == 1 ? "Fan: " : "Fans: ";
             powerHeader.SetDetail(lastCoolingReading.Temperature.HasValue
-                ? "CPU: " + lastCoolingReading.Temperature.Value.ToString("N0") + " °C     " + fans + average
+                ? "CPU: " + Units.Format(lastCoolingReading.Temperature.Value) + "     " + fans + average
                 : fans + average);
         }
         else
         {
             fanHeader.SetDetail("— RPM");
-            powerHeader.SetDetail("CPU: — °C");
+            powerHeader.SetDetail("CPU: — " + Units.Suffix);
         }
         if (String.IsNullOrEmpty(fanStatus.Text))
             fanStatus.Text = !coolingSupported ? "Fan control needs an Intel Mac."
@@ -1254,6 +1267,11 @@ internal sealed partial class ControlPanel : Form
             var trackpad = Place(dialog, new FlatButton("\uEFA5", "Trackpad drivers"), M, 56, (W - 8) / 2, 44);
             var audio = Place(dialog, new FlatButton("\uE767", "Audio"), M + (W - 8) / 2 + 8, 56, (W - 8) / 2, 44);
             trackpad.Enabled = audio.Enabled = !preview;
+            // The trackpad tool only handles the USB trackpad of the 13-inch 2018–2019 MacBook Pro (A1989).
+            string id = MacModels.Current != null ? MacModels.Current.Id : null;
+            if (id != null && !String.Equals(id, "MacBookPro15,2", StringComparison.OrdinalIgnoreCase))
+                trackpad.Unavailable = "The trackpad tool is for the 13-inch 2018–2019 MacBook Pro (A1989): it backs up Apple's trackpad driver and "
+                    + "prepares Microsoft's Precision Touchpad driver for it. This Mac's trackpad keeps using Apple's Boot Camp driver, so there is nothing to change here.";
             trackpad.Click += delegate { ShowTrackpadSupport(); };
             audio.Click += delegate { ShowAudioTools(); };
 

@@ -11,6 +11,7 @@ internal sealed class StartupEntry
     internal readonly Guid Partition;
     internal readonly bool MacLoader;
     internal readonly byte[] Data;
+    internal string FilePath = "";
 
     private StartupEntry(ushort id, string description, Guid partition, bool macLoader, byte[] data)
     {
@@ -86,7 +87,7 @@ internal sealed class StartupEntry
         string path = filePath.ToString();
         bool macLoader = active && ended && singlePath && partition != Guid.Empty
             && path.EndsWith(@"\System\Library\CoreServices\boot.efi", StringComparison.OrdinalIgnoreCase);
-        return new StartupEntry(id, description, partition, macLoader, data);
+        return new StartupEntry(id, description, partition, macLoader, data) { FilePath = path };
     }
 
     internal static HashSet<Guid> ApplePartitions()
