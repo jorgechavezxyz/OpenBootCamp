@@ -5,8 +5,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("openbootcamp")]
 [assembly: System.Reflection.AssemblyProduct("openbootcamp")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.2.0.0")]
 
 // Tools: System check: one row per piece of setup, green when it works, amber with the reason when not.
 internal sealed class CheckList : Control
