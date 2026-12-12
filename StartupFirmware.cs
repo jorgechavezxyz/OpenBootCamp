@@ -56,7 +56,8 @@ internal static class StartupFirmware
             {
                 if (pending.SequenceEqual(requested))
                     return false;
-                throw new InvalidOperationException("Firmware already has a different one-time boot option scheduled.");
+                // A leftover one-time choice (from Windows or another tool) is replaced by the one picked here.
+                TouchBarLog.Write("Startup disk: replacing a pending one-time boot option.");
             }
 
             Set("BootNext", requested, 7);

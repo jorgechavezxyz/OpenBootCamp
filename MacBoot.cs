@@ -31,10 +31,13 @@ internal static class MacBoot
     {
         try
         {
+            // Only the disk Windows runs from: the firmware path we build points at that disk's controller,
+            // so a macOS volume on an external or second disk can't be described this way.
             var sectors = new Dictionary<uint, long>();
-            using (var disks = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT Number, LogicalSectorSize FROM MSFT_Disk"))
+            using (var disks = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT Number, LogicalSectorSize FROM MSFT_Disk WHERE IsBoot = TRUE"))
                 foreach (ManagementObject d in disks.Get())
                     using (d) sectors[Convert.ToUInt32(d["Number"])] = Convert.ToInt64(d["LogicalSectorSize"]);
+            Target hfs = null;
             using (var parts = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage",
                 "SELECT DiskNumber, PartitionNumber, Guid, GptType, Offset, Size FROM MSFT_Partition"))
                 foreach (ManagementObject p in parts.Get())
@@ -46,12 +49,15 @@ internal static class MacBoot
                         uint disk = Convert.ToUInt32(p["DiskNumber"]);
                         long sector;
                         if (!sectors.TryGetValue(disk, out sector) || sector <= 0) continue;
-                        return new Target
+                        var found = new Target
                         {
                             Disk = (int)disk, Number = Convert.ToInt32(p["PartitionNumber"]), Partition = id,
                             StartLba = Convert.ToInt64(p["Offset"]) / sector, SizeLba = Convert.ToInt64(p["Size"]) / sector
                         };
+                        if (type == Apfs) return found;   // modern macOS; an HFS+ volume is only a fallback
+                        if (hfs == null) hfs = found;
                     }
+            return hfs;
         }
         catch (Exception ex) { TouchBarLog.Write("macOS partition lookup: " + ex.Message); }
         return null;
@@ -96,6 +102,7 @@ internal static class MacBoot
     // Elevated (--restart-macos): queue macOS for the next boot only, then restart.
     internal static int RunElevated()
     {
+        bool queued = false;
         try
         {
             Target t = Find();
@@ -105,20 +112,35 @@ internal static class MacBoot
             if (stored == null) throw new InvalidOperationException("The firmware has no stored startup disk to base the macOS path on.");
             byte[] data = DevicePath(stored, t.Number, t.StartLba, t.SizeLba, t.Partition);
             byte[] xml = Xml(t.Partition, 0, t.Number);
-            Write("efi-boot-next", xml);
+            queued = true;
+            // Data first, then the name that makes the firmware use it.
             Write("efi-boot-next-data", data);
+            Write("efi-boot-next", xml);
             byte[] check = Read("efi-boot-next-data");
             if (check == null || !Same(check, data)) throw new InvalidOperationException("The firmware did not keep the macOS startup setting.");
             TouchBarLog.Write("Restart in macOS: queued partition " + t.Number + " (" + t.Partition + ").");
-            using (Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 0") { UseShellExecute = false, CreateNoWindow = true })) { }
+            string shutdown = System.IO.Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+            using (Process restart = Process.Start(new ProcessStartInfo(shutdown, "/r /t 0") { UseShellExecute = false, CreateNoWindow = true }))
+            {
+                restart.WaitForExit(15000);
+                if (restart.HasExited && restart.ExitCode != 0)
+                    throw new InvalidOperationException("Windows did not start the restart (shutdown.exe exit " + restart.ExitCode + ", for example a restart already pending).");
+            }
             return 0;
         }
         catch (Exception ex)
         {
+            // Never leave macOS queued for some later, unrelated restart.
+            if (queued) { Clear("efi-boot-next"); Clear("efi-boot-next-data"); }
             TouchBarLog.Write("Restart in macOS failed: " + ex.Message);
             System.Windows.Forms.MessageBox.Show(ex.Message, "Restart in macOS", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Error);
             return 1;
         }
+    }
+
+    private static void Clear(string name)
+    {
+        try { SetFirmwareEnvironmentVariableExW(name, AppleGuid, null, 0, 0); } catch (Exception) { }
     }
 
     private static bool Same(byte[] a, byte[] b)

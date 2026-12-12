@@ -36,43 +36,6 @@ internal sealed class PnpResult
     }
 }
 
-internal sealed class PnpMatchingDriver
-{
-    internal string DriverName;     // oemNN.inf or an inbox name such as input.inf
-    internal string OriginalName;   // null for inbox packages
-    internal string Provider;
-    internal string Version;        // "04/07/2022 6.1.8000.6" as printed
-    internal string MatchingDeviceId;
-    internal string Rank;           // hex as printed, e.g. 00FF0001
-    internal string Status;         // "Best Ranked / Installed", "Outranked", ...
-
-    internal bool Installed { get { return Status != null && Status.IndexOf("Installed", StringComparison.OrdinalIgnoreCase) >= 0; } }
-    internal bool BestRanked { get { return Status != null && Status.IndexOf("Best Ranked", StringComparison.OrdinalIgnoreCase) >= 0; } }
-}
-
-internal sealed class PnpDevice
-{
-    internal string InstanceId;
-    internal string Description;
-    internal string ClassName;
-    internal string Manufacturer;
-    internal string Status;         // "Started", "Disconnected", "Problem" text as printed
-    internal string DriverName;     // bound INF published name, null when none
-    internal readonly List<string> HardwareIds = new List<string>();
-    internal readonly List<string> CompatibleIds = new List<string>();
-    internal readonly List<PnpMatchingDriver> MatchingDrivers = new List<PnpMatchingDriver>();
-}
-
-internal sealed class PnpPackage
-{
-    internal string PublishedName;  // oemNN.inf
-    internal string OriginalName;
-    internal string Provider;
-    internal string ClassName;
-    internal string Version;
-    internal string Signer;
-}
-
 internal static class PnpUtil
 {
     private static readonly Encoding ConsoleEncoding = GetConsoleEncoding();
@@ -82,8 +45,6 @@ internal static class PnpUtil
         catch (Exception) { return Encoding.Default; }
     }
     private static readonly string Executable = Path.Combine(Environment.SystemDirectory, "pnputil.exe");
-    private static readonly Regex KeyValue = new Regex(@"^(?<indent>\s*)(?<key>[A-Za-z][A-Za-z ]+?)\s*:\s*(?<value>.*)$", RegexOptions.Compiled);
-    private static readonly Regex KeyNoColon = new Regex(@"^(?<indent>\s*)(?<key>[A-Za-z][A-Za-z ]+?)\s{2,}(?<value>\S.*)$", RegexOptions.Compiled);
 
     // Runs pnputil and captures its output. The caller decides whether the command modifies anything.
     internal static PnpResult Run(string arguments, int timeoutMilliseconds = 120000)
@@ -118,131 +79,6 @@ internal static class PnpUtil
     internal static string Quote(string value)
     {
         return "\"" + value.Replace("\"", "") + "\"";
-    }
-
-    // pnputil /enum-devices /instanceid <id> /drivers /ids  (read-only)
-    internal static PnpDevice EnumerateDevice(string instanceId)
-    {
-        PnpResult result = Run("/enum-devices /instanceid " + Quote(instanceId) + " /drivers /ids");
-        List<PnpDevice> devices = ParseDevices(result.Output);
-        return devices.Count == 0 ? null : devices[0];
-    }
-
-    // pnputil /enum-devices /connected /ids  (read-only)
-    internal static List<PnpDevice> EnumerateConnectedDevices()
-    {
-        return ParseDevices(Run("/enum-devices /connected /ids").Output);
-    }
-
-    // pnputil /enum-drivers  (read-only)
-    internal static List<PnpPackage> EnumerateStore()
-    {
-        return ParseStore(Run("/enum-drivers").Output);
-    }
-
-    // The labels are pnputil's English output. On another display language the parsers
-    // return empty lists and callers fall back to SetupAPI (DeviceProperties) for the facts.
-    internal static List<PnpDevice> ParseDevices(string text)
-    {
-        var devices = new List<PnpDevice>();
-        PnpDevice device = null;
-        PnpMatchingDriver driver = null;
-        List<string> list = null;
-        foreach (string raw in text.Replace("\r", "").Split('\n'))
-        {
-            string line = raw.TrimEnd();
-            if (line.Length == 0)
-            {
-                driver = null;
-                list = null;
-                continue;
-            }
-            int indent = line.Length - line.TrimStart().Length;
-            string key, value;
-            if (!SplitKey(line, out key, out value))
-            {
-                if (list != null && indent >= 8)
-                    list.Add(line.Trim());
-                continue;
-            }
-            list = null;
-            if (indent >= 4 && device != null)
-            {
-                if (key == "Driver Name")
-                {
-                    driver = new PnpMatchingDriver { DriverName = value };
-                    device.MatchingDrivers.Add(driver);
-                }
-                else if (driver != null)
-                {
-                    if (key == "Original Name") driver.OriginalName = value;
-                    else if (key == "Provider Name") driver.Provider = value;
-                    else if (key == "Driver Version") driver.Version = value;
-                    else if (key == "Matching Device ID") driver.MatchingDeviceId = value;
-                    else if (key == "Driver Rank") driver.Rank = value;
-                    else if (key == "Driver Status") driver.Status = value;
-                }
-                continue;
-            }
-            if (key == "Instance ID")
-            {
-                device = new PnpDevice { InstanceId = value };
-                devices.Add(device);
-                driver = null;
-                continue;
-            }
-            if (device == null)
-                continue;
-            if (key == "Device Description") device.Description = value;
-            else if (key == "Class Name") device.ClassName = value;
-            else if (key == "Manufacturer Name") device.Manufacturer = value;
-            else if (key == "Status") device.Status = value;
-            else if (key == "Driver Name") device.DriverName = value;
-            else if (key == "Hardware IDs") { list = device.HardwareIds; if (value.Length > 0) list.Add(value); }
-            else if (key == "Compatible IDs") { list = device.CompatibleIds; if (value.Length > 0) list.Add(value); }
-        }
-        return devices;
-    }
-
-    internal static List<PnpPackage> ParseStore(string text)
-    {
-        var packages = new List<PnpPackage>();
-        PnpPackage package = null;
-        foreach (string raw in text.Replace("\r", "").Split('\n'))
-        {
-            string key, value;
-            if (!SplitKey(raw.TrimEnd(), out key, out value))
-                continue;
-            if (key == "Published Name")
-            {
-                package = new PnpPackage { PublishedName = value };
-                packages.Add(package);
-            }
-            else if (package != null)
-            {
-                if (key == "Original Name") package.OriginalName = value;
-                else if (key == "Provider Name") package.Provider = value;
-                else if (key == "Class Name") package.ClassName = value;
-                else if (key == "Driver Version") package.Version = value;
-                else if (key == "Signer Name") package.Signer = value;
-            }
-        }
-        return packages;
-    }
-
-    private static bool SplitKey(string line, out string key, out string value)
-    {
-        key = value = null;
-        Match match = KeyValue.Match(line);
-        if (!match.Success)
-            match = KeyNoColon.Match(line);      // "Class Name              HIDClass" inside matching-driver blocks
-        if (!match.Success)
-            return false;
-        key = match.Groups["key"].Value.Trim();
-        value = match.Groups["value"].Value.Trim();
-        // Values such as "USB\VID_05AC&PID_0277" contain no ": " so the first regex is safe for them;
-        // a key must be a short label of letters and spaces.
-        return key.Length <= 24;
     }
 }
 

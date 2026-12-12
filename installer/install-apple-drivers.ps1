@@ -1,4 +1,4 @@
-# Installs only the Apple Boot Camp drivers this Mac is missing, the way Brigadier finds them:
+﻿# Installs only the Apple Boot Camp drivers this Mac is missing, the way Brigadier finds them:
 #   Apple software update catalog -> Boot Camp ESD whose English distribution lists this model
 #   (newest PostDate wins) -> BootCampESD.pkg -> Payload -> Payload~ -> WindowsSupport.dmg.
 # Unlike Brigadier it verifies the package against the catalog's size and SHA-1 digest, never
@@ -40,6 +40,7 @@ function Get-MacModel {
 
 function Find-BootCampPackage([string] $model) {
     $web = New-Object Net.WebClient
+    $web.Encoding = [Text.Encoding]::UTF8   # not the ANSI code page (breaks on CJK Windows)
     $xml = New-Object Xml.XmlDocument
     $xml.XmlResolver = $null
     $xml.LoadXml($web.DownloadString($Catalog))
@@ -116,8 +117,16 @@ function Test-XarPackage([string] $path, [string] $digest) {
     finally { $stream.Dispose() }
 }
 
+# Runs a native tool; its stderr is kept as text, never turned into a terminating error.
+function Invoke-Native([string] $exe, [string[]] $arguments) {
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $exe @arguments 2>&1 | ForEach-Object { "$_" } }
+    finally { $ErrorActionPreference = $saved }
+}
+
 function Invoke-SevenZip([string] $command, [string] $archive, [string] $out) {
-    & $SevenZip $command $archive "-o$out" -y | Out-Null
+    Invoke-Native $SevenZip @($command, $archive, "-o$out", '-y') | Out-Null
     if ($LASTEXITCODE -gt 1) { throw "7-Zip could not extract $(Split-Path -Leaf $archive) (code $LASTEXITCODE)." }
 }
 
@@ -138,11 +147,10 @@ function Get-BootCampFolder {
         $web.DownloadFile($package.Url, $pkg)
     }
     if ((Get-Item $pkg).Length -ne $package.Size) { Remove-Item $pkg; throw 'The download is incomplete.' }
-    if ($package.Digest) {
-        try { Test-XarPackage $pkg $package.Digest }
-        catch { Remove-Item $pkg; throw }
-        Write-Step 'Package verified against Apple''s catalog.'
-    }
+    if (-not $package.Digest) { throw "Apple's catalog lists no checksum for this package, so it can't be verified. Use -Source with drivers you trust." }
+    try { Test-XarPackage $pkg $package.Digest }
+    catch { Remove-Item $pkg; throw }
+    Write-Step 'Package verified against Apple''s catalog.'
 
     # BootCampESD.pkg (xar) -> Payload (gzip) -> Payload~ (cpio) -> WindowsSupport.dmg
     $unpack = Join-Path $Work 'unpack'
@@ -156,7 +164,10 @@ function Get-BootCampFolder {
         }
         $dmg = Get-ChildItem $unpack -Recurse -Filter 'WindowsSupport.dmg' | Select-Object -First 1
         if (-not $dmg) { throw 'WindowsSupport.dmg was not found in the Boot Camp package.' }
-        Invoke-SevenZip 'x' $dmg.FullName $landing
+        $partial = "$landing.partial"
+        if (Test-Path $partial) { Remove-Item -Recurse -Force $partial }
+        Invoke-SevenZip 'x' $dmg.FullName $partial
+        Rename-Item $partial (Split-Path -Leaf $landing)   # only a finished extraction is reused
         Remove-Item -Recurse -Force $unpack
     }
     $landing
@@ -180,7 +191,7 @@ function Get-DriverIndex([string] $folder) {
 function Expand-DriverInstallers([string] $folder) {
     foreach ($file in Get-ChildItem $folder -Recurse -Include *.exe, *.msi | Where-Object { $_.FullName -match '\\Drivers\\' -and $_.FullName -notmatch '\.unpacked\\' }) {
         $out = Join-Path $file.DirectoryName ($file.BaseName + '.unpacked')
-        if (-not (Test-Path $out)) { & $SevenZip 'x' $file.FullName "-o$out" -y 2>$null | Out-Null }
+        if (-not (Test-Path $out)) { Invoke-Native $SevenZip @('x', $file.FullName, "-o$out", '-y') | Out-Null }
     }
 }
 
@@ -189,7 +200,13 @@ function Expand-DriverInstallers([string] $folder) {
 # mac-precision-touchpad driver (Microsoft-signed, pinned by SHA-256) makes it a Windows precision
 # touchpad with gestures. Installed only for trackpads its INF lists, never on T2 Macs.
 function Install-PrecisionTouchpad([string] $model) {
-    if ($NoPrecisionTouchpad -or $T2Models -contains $model) { return 0 }
+    if ($NoPrecisionTouchpad -or $T2Models -contains $model -or $Source) { return 0 }
+    # Optional extra: a download or install problem is logged, never reported as a failed driver setup.
+    try { return (Install-PrecisionTouchpadCore $model) }
+    catch { Write-Step "Precision touchpad driver skipped: $($_.Exception.Message)"; return 0 }
+}
+
+function Install-PrecisionTouchpadCore([string] $model) {
     $folder = Join-Path $Work 'precision-touchpad'
     New-Item -ItemType Directory -Force $folder | Out-Null
     $zip = Join-Path $folder 'drivers.zip'
@@ -207,7 +224,7 @@ function Install-PrecisionTouchpad([string] $model) {
     if (-not $pads) { Write-Step 'No trackpad that needs the precision touchpad driver.'; return 0 }
     Write-Step "Precision touchpad driver for: $(($pads | ForEach-Object Name) -join ', ')"
     if ($DryRun) { return 0 }
-    $output = & pnputil.exe /add-driver $inf.FullName /install 2>&1
+    $output = Invoke-Native pnputil.exe @('/add-driver', $inf.FullName, '/install')
     if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010 -and $LASTEXITCODE -ne 259) { Write-Step "  failed ($LASTEXITCODE): $($output | Select-Object -Last 1)"; return 1 }
     Write-Step 'Precision touchpad driver installed.'
     return 0
@@ -224,7 +241,7 @@ try {
     Write-Step "Devices without a working driver: $($needy.Count)"
     $needy | ForEach-Object { Write-Step "  - $($_.Name) [code $($_.ConfigManagerErrorCode)]" }
 
-    $folder = Get-BootCampFolder
+    $folder = (Resolve-Path (Get-BootCampFolder)).ProviderPath
     $index = @(Get-DriverIndex $folder)
     $matched = @{}
     $unmatched = @()
@@ -257,7 +274,7 @@ try {
     foreach ($inf in $matched.Keys) {
         Write-Step "Driver: $($inf.Substring($folder.Length).TrimStart('\'))"
         if ($DryRun) { continue }
-        $output = & pnputil.exe /add-driver $inf /install 2>&1
+        $output = Invoke-Native pnputil.exe @('/add-driver', $inf, '/install')
         if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010 -and $LASTEXITCODE -ne 259) { $failed++; Write-Step "  failed ($LASTEXITCODE): $($output | Select-Object -Last 1)" }
     }
     foreach ($device in $unmatched) { Write-Step "No Apple driver for: $($device.Name)" }
