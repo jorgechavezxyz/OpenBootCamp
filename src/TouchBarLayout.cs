@@ -291,9 +291,10 @@ internal sealed class TouchBarLayout
 
     // ───────────── Geometry ─────────────
 
-    // A leading esc key keeps one fixed width (as on macOS), so it does not jump when the
-    // Fn layer, with more keys, replaces the normal one. The other keys share the rest.
-    internal const double EscShare = 0.085;
+    // A leading esc key is 64 pt of the 1085 pt bar, followed by a 16 pt gap, as on macOS, so it
+    // does not jump when the Fn layer replaces the normal one. Its cell includes the gap (touches
+    // there still hit esc); the renderer draws the key over the first 64 pt only.
+    internal const double EscKey = 64 / 1085.0, EscGap = 16 / 1085.0, EscShare = EscKey + EscGap;
 
     // Left edges of each key and the right edge of the last, from 0 to 1.
     internal static double[] Edges(IList<TouchBarKey> keys)
@@ -302,7 +303,7 @@ internal sealed class TouchBarLayout
         if (keys.Count == 0) return edges;
         int first = 0;
         double start = 0;
-        if (keys.Count > 1 && keys[0].Action == TouchBarActions.Esc) { start = Math.Min(0.5, EscShare * keys[0].Width); first = 1; edges[1] = start; }
+        if (keys.Count > 1 && keys[0].Action == TouchBarActions.Esc) { start = Math.Min(0.5, EscKey * keys[0].Width + EscGap); first = 1; edges[1] = start; }
         double total = 0;
         for (int i = first; i < keys.Count; i++) total += keys[i].Width;
         double x = start;
@@ -383,6 +384,11 @@ internal static class TouchBarRenderer
         float gap = h0 * 0.1f, radius = h0 * 0.2f;   // gap: approximation (not in the kit)
         float inset = 0;
         RectangleF[] cells = TouchBarLayout.Cells(bounds, keys);
+        // Neighbouring system controls join into one Control Strip panel: no gaps, 2.5 pt black
+        // dividers, rounded only at the panel's ends (macOS UI Kit, Control Strip).
+        int[] run = new int[keys.Count];   // run start index for grouped keys, else -1
+        for (int i = 0; i < keys.Count; i++)
+            run[i] = !StripKey(keys[i]) ? -1 : i > 0 && run[i - 1] >= 0 ? run[i - 1] : (i + 1 < keys.Count && StripKey(keys[i + 1]) ? i : -1);
         using (var font = new Font("Segoe UI", bounds.Height * 0.5f, GraphicsUnit.Pixel))
         {
             for (int i = 0; i < keys.Count; i++)
@@ -390,6 +396,31 @@ internal static class TouchBarRenderer
                 RectangleF cell = cells[i];
                 var key = new RectangleF(cell.Left + gap / 2, cell.Top + inset, Math.Max(1, cell.Width - gap), cell.Height - 2 * inset);
                 TouchBarKey item = keys[i];
+                if (i == 0 && keys.Count > 1 && item.Action == TouchBarActions.Esc)
+                    key = new RectangleF(cell.Left, cell.Top, Math.Min(cell.Width, bounds.Width * (float)TouchBarLayout.EscKey * item.Width), cell.Height);
+                if (run[i] >= 0)
+                {
+                    int a = run[i], b = a;
+                    while (b + 1 < keys.Count && run[b + 1] == a) b++;
+                    var panel = new RectangleF(cells[a].Left + gap / 2, cell.Top, cells[b].Right - cells[a].Left - gap, cell.Height);
+                    float l = i == a ? panel.Left : cell.Left, r = i == b ? panel.Right : cell.Right;
+                    key = new RectangleF(l, cell.Top, r - l, cell.Height);
+                    bool down = state != null && state.Pressed == i;
+                    float amt = state == null ? 0 : down ? state.PressAmount : state.Released == i ? state.ReleaseAmount : 0;
+                    using (GraphicsPath path = RoundPath(panel, radius))
+                    {
+                        Region clip = g.Clip;
+                        g.SetClip(path, CombineMode.Intersect);
+                        DrawKey(g, key, 0, amt, state != null && state.Highlight == i, k);
+                        g.Clip = clip;
+                    }
+                    if (i > a)
+                        using (var divider = new SolidBrush(Color.Black))
+                            g.FillRectangle(divider, cell.Left - h0 * 2.5f / 60, cell.Top, h0 * 5 / 60, cell.Height);
+                    try { DrawContent(g, key, item, font, hardware); }
+                    catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Key draw failed: " + ex.Message); }
+                    continue;
+                }
                 bool pressed = state != null && state.Pressed == i;
                 float amount = state == null ? 0 : pressed ? state.PressAmount : state.Released == i ? state.ReleaseAmount : 0;
                 bool highlight = state != null && state.Highlight == i;
@@ -512,7 +543,8 @@ internal static class TouchBarRenderer
         Theme.Glyph(g, "\uE711", h * 12 / 30f, Color.Black, close, false);
         int action = keys[state.Expanded].Action;
         var icon = new RectangleF(close.Right + h * 0.1f, panel.Top, h * 0.85f, h);
-        Theme.Glyph(g, TouchBarActions.Glyphs[action], h * 0.55f, Color.FromArgb(235, 235, 235), icon, false);
+        if (!TouchBarIcons.Draw(g, action, icon, h * 0.66f, Color.White))
+            Theme.Glyph(g, TouchBarActions.Glyphs[action], h * 0.55f, Color.FromArgb(235, 235, 235), icon, false);
 
         float level = Math.Max(0, Math.Min(1, state.SliderLevel));
         float thickness = h * 4 / 30f, cy = panel.Top + h / 2;   // kit: 4 pt track
@@ -525,6 +557,19 @@ internal static class TouchBarRenderer
         Theme.FillRound(g, state.SliderAction != 0 ? Color.FromArgb(230, 230, 230) : Color.White,
             new RectangleF(x - knob / 2, panel.Top, knob, knob), h * 0.2f);
         g.ResetClip();
+    }
+
+    // Controls that macOS keeps in the Control Strip.
+    private static bool StripKey(TouchBarKey key)
+    {
+        if (!String.IsNullOrEmpty(key.Label)) return false;
+        switch (key.Action)
+        {
+            case TouchBarActions.BrightnessDown: case TouchBarActions.BrightnessUp: case TouchBarActions.BrightnessSlider:
+            case TouchBarActions.VolumeDown: case TouchBarActions.VolumeUp: case TouchBarActions.VolumeSlider: case TouchBarActions.Mute:
+                return true;
+        }
+        return false;
     }
 
     private static GraphicsPath RoundPath(RectangleF r, float radius)
@@ -628,6 +673,7 @@ internal static class TouchBarRenderer
         float glyphSize = key.Height * 0.6f * TouchBarActions.GlyphScale(action);   // HIG target glyph: 18 of 30 pt
         if (text == null)
         {
+            if (TouchBarIcons.Draw(g, action, key, key.Height * 0.66f, Color.White)) return;   // drawn shapes fill ~16 of 18 units
             Theme.Glyph(g, glyph, glyphSize, Color.White, key, false);
             return;
         }
