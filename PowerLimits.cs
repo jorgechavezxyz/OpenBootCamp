@@ -24,6 +24,7 @@ internal sealed class PowerState
     internal double Pl1, Pl2;          // watts currently in the register
     internal double Watts = -1;        // measured package power, -1 if unknown
     internal double OriginalPl1, OriginalPl2;
+    internal double RatedTdp;          // the CPU's rated power (MSR_PKG_POWER_INFO), 0 if unknown
 }
 
 internal static class PowerPresets
@@ -161,7 +162,9 @@ internal sealed class PowerLimitsService : IDisposable
             s.Pl1 = (v & 0x7FFF) * powerUnit;
             s.Pl2 = ((v >> 32) & 0x7FFF) * powerUnit;
             s.OriginalPl1 = (original & 0x7FFF) * powerUnit;
-            if (MacModels.FirmwareTdp <= 0) MacModels.FirmwareTdp = s.OriginalPl1;
+            // Apple firmware sets PL1 to 100 W, so presets for unlisted Macs use the CPU's rated power.
+            try { s.RatedTdp = (ReadMsr(0x614) & 0x7FFF) * powerUnit; } catch (Exception) { }
+            if (MacModels.FirmwareTdp <= 0 && s.RatedTdp > 0) MacModels.FirmwareTdp = s.RatedTdp;
             s.OriginalPl2 = ((original >> 32) & 0x7FFF) * powerUnit;
             s.Available = true;
         }
@@ -282,8 +285,8 @@ internal sealed class PowerLimitsService : IDisposable
                     SaveSettings();
                 }
                 PowerState s = Snapshot();
-                return String.Format(CultureInfo.InvariantCulture, "ok {0} {1:0.###} {2:0.###} {3:0.###} {4:0.###} {5:0.###} {6}",
-                    s.Available ? 1 : 0, s.Pl1, s.Pl2, s.Watts, s.OriginalPl1, s.OriginalPl2, (s.Error ?? "").Replace('\n', ' '));
+                return String.Format(CultureInfo.InvariantCulture, "ok {0} {1:0.###} {2:0.###} {3:0.###} {4:0.###} {5:0.###} {6:0.###} {7}",
+                    s.Available ? 1 : 0, s.Pl1, s.Pl2, s.Watts, s.OriginalPl1, s.OriginalPl2, s.RatedTdp, (s.Error ?? "").Replace('\n', ' '));
             }
             catch (Exception ex) { return "error " + ex.Message.Replace('\n', ' '); }
         }
@@ -373,6 +376,13 @@ internal static class PowerClient
         throw new InvalidOperationException(reply.StartsWith("error ", StringComparison.Ordinal) ? reply.Substring(6) : reply);
     }
 
+    // Older services send no rated-power field.
+    private static double Rated(string[] p)
+    {
+        double v;
+        return p.Length > 7 && Double.TryParse(p[7], NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : 0;
+    }
+
     private static string Raw(string command)
     {
         try
@@ -401,12 +411,12 @@ internal static class PowerClient
                 string reply = reader.ReadLine() ?? "error No reply from the openbootcamp service.";
                 if (reply.StartsWith("error ", StringComparison.Ordinal))
                     return new PowerState { Error = reply.Substring(6) };
-                string[] p = reply.Split(new[] { ' ' }, 8);
+                string[] p = reply.Split(new[] { ' ' }, 9);
                 Func<int, double> d = i => Double.Parse(p[i], CultureInfo.InvariantCulture);
                 return new PowerState
                 {
-                    Available = p[1] == "1", Pl1 = d(2), Pl2 = d(3), Watts = d(4), OriginalPl1 = d(5), OriginalPl2 = d(6),
-                    Error = p.Length > 7 && p[7].Length > 0 ? p[7] : null
+                    Available = p[1] == "1", Pl1 = d(2), Pl2 = d(3), Watts = d(4), OriginalPl1 = d(5), OriginalPl2 = d(6), RatedTdp = Rated(p),
+                    Error = p.Length > 8 && p[8].Length > 0 ? p[8] : null
                 };
             }
         }

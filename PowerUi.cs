@@ -53,9 +53,9 @@ internal sealed partial class ControlPanel
         try { read = await Task.Run((Func<PowerState>)PowerClient.Get); }
         finally { tdpBusy = false; }
         if (generation == tdpGeneration) tdp = read;   // a Set finished meanwhile: its result is newer
-        if (read.Available && read.OriginalPl1 > 0 && MacModels.FirmwareTdp <= 0)
+        if (read.Available && read.RatedTdp > 0 && MacModels.FirmwareTdp <= 0)
         {
-            MacModels.FirmwareTdp = read.OriginalPl1;   // unlisted Macs scale their presets from this
+            MacModels.FirmwareTdp = read.RatedTdp;   // unlisted Macs scale their presets from the CPU's rated power
             cpuSlider.Maximum = PowerPresets.MaxSustained;
         }
         if (!IsDisposed) UpdatePowerUi();

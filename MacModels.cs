@@ -98,7 +98,7 @@ internal static class MacModels
     }
 
     // Power limit presets for this Mac. Models not in the table get presets scaled from the
-    // sustained limit the firmware set at boot (its rated TDP), once the service has read it.
+    // CPU's rated power (MSR_PKG_POWER_INFO), once the service has read it.
     internal static double FirmwareTdp;
     internal static CpuClass Power
     {
@@ -109,7 +109,7 @@ internal static class MacModels
             Func<double, int> w = x => (int)Math.Max(5, Math.Round(x));
             return new CpuClass
             {
-                Name = t.ToString("0") + " W (from firmware)",
+                Name = t.ToString("0") + " W (rated by the CPU)",
                 Presets = new[] { new[] { w(t * 0.6), w(t) }, new[] { w(t), w(t * 1.4) }, new[] { w(t * 1.3), w(t * 1.8) } },
                 MaxPl1 = w(t * 1.6), MaxPl2 = w(t * 2.2)
             };
