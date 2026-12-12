@@ -78,7 +78,8 @@ internal sealed class WifiRecovery : IDisposable
             // was missed (service not running, or dropped), so restart the adapter now.
             try
             {
-                if (!Connected() && !LastFailureBefore(LastConnected()))
+                DateTime since = LastConnected(), day = DateTime.UtcNow.AddDays(-1);   // not an old failure on a Mac that now uses Ethernet
+                if (!Connected() && !LastFailureBefore(since > day ? since : day))
                     Recover("a failure since Wi-Fi last connected left it disconnected");
             }
             catch (Exception ex) { TouchBarLog.Write("Wi-Fi check: " + ex.Message); }

@@ -351,7 +351,12 @@ internal static class ThrottleStopAddon
         Stop();
         DeleteOldTask();
         try { Registry.LocalMachine.DeleteSubKeyTree(KeyPath, false); } catch (Exception) { }
-        if (Directory.Exists(Folder)) Directory.Delete(Folder, true);
+        // The service may restart ThrottleStop in the moment between; stop it again and retry.
+        for (int i = 0; Directory.Exists(Folder); i++)
+        {
+            try { Directory.Delete(Folder, true); }
+            catch (Exception) { if (i >= 4) throw; Stop(); System.Threading.Thread.Sleep(1000); }
+        }
     }
 
     // Rewrites the settings file from the template every time, so a change made in ThrottleStop's
@@ -368,6 +373,8 @@ internal static class ThrottleStopAddon
         if (!Installed) return;
         bool other;
         if (Running(out other)) return;
+        // Another ThrottleStop (the user's own) would fight ours over the same settings.
+        if (other) throw new InvalidOperationException("Another copy of ThrottleStop is running. Close it so the add-on can start its own.");
         if (Identify(ExePath) != "exe") throw new InvalidOperationException("The ThrottleStop copy in openbootcamp's folder was changed. Remove the add-on and set it up again.");
         WriteIni();
         IntPtr desktop = CreateDesktop(DesktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000 /* GENERIC_ALL */, IntPtr.Zero);
@@ -401,7 +408,6 @@ internal static class ThrottleStopAddon
     }
 
     private const string DesktopName = "openbootcamp.ThrottleStop";
-
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct STARTUPINFO
@@ -438,10 +444,11 @@ internal static class ThrottleStopAddon
             {
                 if (restart) Stop();
                 bool other;
+                if (Running(out other) || other) return;   // ours is up, or the user runs their own copy
                 if (Process.GetCurrentProcess().SessionId != 0) Start();
                 // ThrottleStop won't run as SYSTEM in session 0: start it in the signed-in user's
                 // session with that user's administrator token, the same way the app does.
-                else if (!Running(out other)) StartInUserSession();
+                else StartInUserSession();
             }
             catch (Exception ex) { TouchBarLog.Write("ThrottleStop add-on: " + ex.Message); }
         }
@@ -457,12 +464,15 @@ internal static class ThrottleStopAddon
             // The elevated half of an administrator's token; a standard user can't run ThrottleStop.
             var linked = new byte[IntPtr.Size];
             int size;
-            if (!GetTokenInformation(user, 19 /* TokenLinkedToken */, linked, linked.Length, out size)) return;
-            token = IntPtr.Size == 8 ? (IntPtr)BitConverter.ToInt64(linked, 0) : (IntPtr)BitConverter.ToInt32(linked, 0);
+            // With UAC turned off there is no linked token: the user's token is already the full one
+            // (for a standard user the start then fails and is logged).
+            IntPtr run = user;
+            if (GetTokenInformation(user, 19 /* TokenLinkedToken */, linked, linked.Length, out size))
+                run = token = IntPtr.Size == 8 ? (IntPtr)BitConverter.ToInt64(linked, 0) : (IntPtr)BitConverter.ToInt32(linked, 0);
             var si = new STARTUPINFO { cb = Marshal.SizeOf(typeof(STARTUPINFO)), lpDesktop = @"WinSta0\Default" };
             PROCESS_INFORMATION pi;
             string command = "\"" + Application.ExecutablePath + "\" --throttlestop run --quiet";
-            if (!CreateProcessAsUser(token, null, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000000 /* CREATE_NO_WINDOW */, IntPtr.Zero, Folder, ref si, out pi))
+            if (!CreateProcessAsUser(run, null, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000000 /* CREATE_NO_WINDOW */, IntPtr.Zero, Folder, ref si, out pi))
                 throw new InvalidOperationException("Could not start the add-on in the user's session (" + Marshal.GetLastWin32Error() + ").");
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
