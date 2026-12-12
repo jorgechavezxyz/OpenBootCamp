@@ -41,19 +41,42 @@ internal sealed partial class ControlPanel
     private void CloseConflictingApps(bool atStartup)
     {
         bool closed = false;
-        foreach (Process p in Process.GetProcessesByName("MacsFanControl"))
-        {
-            using (p)
-            {
-                if (p.SessionId != OwnSession) continue;
-                try { p.Kill(); closed = true; }
-                catch (Exception) { }   // e.g. started elevated: can't be closed from here
-            }
-        }
+        closed = KillAll("MacsFanControl");
+        if (BlockBootCamp && KillAll("Bootcamp") && !atStartup && trayIcon != null)   // quiet at sign-in, where it always starts
+            trayIcon.ShowBalloonTip(6000, "Boot Camp was closed",
+                "openbootcamp replaces Apple's Boot Camp tray app. To use it again, turn off Settings > Block Apple Boot Camp app.", ToolTipIcon.Info);
         if (closed && trayIcon != null)
             trayIcon.ShowBalloonTip(8000, "Macs Fan Control was closed",
                 (atStartup ? "openbootcamp closed it when starting. " : "") + "It controls the same fans as openbootcamp and would interfere with it. Quit openbootcamp first to use Macs Fan Control.",
                 ToolTipIcon.Warning);
+    }
+
+    private static bool KillAll(string name)
+    {
+        bool any = false;
+        foreach (Process p in Process.GetProcessesByName(name))
+            using (p)
+            {
+                if (p.SessionId != OwnSession) continue;
+                try { p.Kill(); any = true; }
+                catch (Exception) { }   // e.g. started elevated: can't be closed from here
+            }
+        return any;
+    }
+
+    // Apple's Boot Camp tray app (Bootcamp.exe) isn't needed by openbootcamp; blocked unless the user turns this off.
+    internal static bool BlockBootCamp
+    {
+        get
+        {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\openbootcamp"))
+                return k == null || !0.Equals(k.GetValue("BlockBootCamp"));
+        }
+        set
+        {
+            using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\openbootcamp"))
+                k.SetValue("BlockBootCamp", value ? 1 : 0, Microsoft.Win32.RegistryValueKind.DWord);
+        }
     }
 
     private void StopAppGuard()

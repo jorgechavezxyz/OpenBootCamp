@@ -52,7 +52,8 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 [Tasks]
 Name: "touchbar"; Description: "Set up the Touch Bar with Windows' built-in drivers (custom layouts, Fn keys, lock screen)"
 Name: "pawnio"; Description: "Install PawnIO (signed driver for fan control and CPU power limits)"
-Name: "mfc"; Description: "Install Macs Fan Control as a hidden component (needed only for the battery charge limit)"; Flags: unchecked
+Name: "mfc"; Description: "Install the Macs Fan Control SMC driver (fan control without admin, battery charge limit)"; Flags: unchecked
+Name: "mfc\driveronly"; Description: "Keep only the driver and remove the Macs Fan Control app (prevents accidental updates)"
 Name: "startup"; Description: "Start openbootcamp in the tray when I sign in"
 
 [Registry]
@@ -155,6 +156,38 @@ begin
   Exec(ExpandConstant('{sys}\sc.exe'), 'config AppleSMC start= demand', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+// Keep only the signed SMC driver: copy applesmc.sys into openbootcamp's folder, remove the
+// Macs Fan Control app (so it can't update or replace the driver), then register the driver
+// service again from the copy. The file is Apple's signed driver as installed, unchanged.
+procedure KeepDriverOnly;
+var
+  Code: Integer;
+  Source, Target, Uninstaller: String;
+begin
+  Source := ExpandConstant('{commonpf32}\Macs Fan Control\applesmc.sys');
+  Target := ExpandConstant('{app}\driver\applesmc.sys');
+  Uninstaller := ExpandConstant('{commonpf32}\Macs Fan Control\unins000.exe');
+  if not FileExists(Source) then begin Log('applesmc.sys not found; keeping Macs Fan Control'); exit; end;
+  ForceDirectories(ExtractFileDir(Target));
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if not FileCopy(Source, Target, False) then begin MsgBox('Could not copy the SMC driver; Macs Fan Control was kept.', mbError, MB_OK); exit; end;
+  if FileExists(Uninstaller) then
+  begin
+    ExtractTemporaryFile('install-mfc-hidden.ps1');
+    Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' +
+      ExpandConstant('{tmp}\install-mfc-hidden.ps1') + '" -Setup "' + Uninstaller + '" -Arguments "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"',
+      '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'delete AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(1000);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'create AppleSMC type= kernel start= demand binPath= "' + Target + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if Code <> 0 then
+    Exec(ExpandConstant('{sys}\sc.exe'), 'config AppleSMC binPath= "' + Target + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'start AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  RegWriteDWordValue(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver', 1);
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -205,6 +238,7 @@ begin
         '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ExpandConstant('{tmp}\install-mfc-hidden.ps1') +
         '" -Setup "' + ExpandConstant('{tmp}\macsfancontrol_setup.exe') + '"', 'The Macs Fan Control installer', SW_HIDE);
       HideMacsFanControl;
+      if WizardIsTaskSelected('mfc\driveronly') then KeepDriverOnly;
     end;
   end;
 end;
@@ -218,6 +252,14 @@ begin
   begin
     Exec(ExpandConstant('{sys}\sc.exe'), 'stop T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
     Exec(ExpandConstant('{sys}\sc.exe'), 'delete T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    // The driver-only setup registered AppleSMC from our folder: remove that service with us.
+    if RegValueExists(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver') then
+    begin
+      Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      Exec(ExpandConstant('{sys}\sc.exe'), 'delete AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      RegDeleteKeyIncludingSubkeys(HKLM, 'Software\openbootcamp');
+      DelTree(ExpandConstant('{app}\driver'), True, True, True);
+    end;
     Uninstaller := ExpandConstant('{commonpf32}\Macs Fan Control\unins000.exe');
     if FileExists(Uninstaller) and (MsgBox('Also remove Macs Fan Control? openbootcamp installed it only to set the battery charge limit.',
       mbConfirmation, MB_YESNO) = IDYES) then

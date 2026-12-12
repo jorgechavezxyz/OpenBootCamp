@@ -452,6 +452,10 @@ internal sealed partial class ControlPanel : Form
         refresh.Click += delegate { autoRefreshCooling = !autoRefreshCooling; };
         menu.Items.Add(login);
         menu.Items.Add(refresh);
+        var bootcamp = new ToolStripMenuItem("Block Apple Boot Camp app") { Checked = BlockBootCamp, Enabled = !preview,
+            ToolTipText = "Closes Bootcamp.exe (the Boot Camp tray app) while openbootcamp runs. Turn off if you use it for keyboard backlight or function-key settings." };
+        bootcamp.Click += delegate { BlockBootCamp = !bootcamp.Checked; if (BlockBootCamp) CloseConflictingApps(false); };
+        menu.Items.Add(bootcamp);
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 
