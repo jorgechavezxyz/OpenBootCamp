@@ -31,7 +31,7 @@ internal sealed class TouchBarHost : IDisposable
     private float sliderLevel;
     private int expanded = -1;          // slider key currently opened (Control Strip style)
     private readonly Stopwatch openClock = Stopwatch.StartNew();
-    private const double OpenMs = 160;   // slider panel opening animation
+    private const double OpenMs = 160, CloseMs = 130, PressMs = 60, ReleaseMs = 180;   // animation lengths
     private const int CollapseDelay = 4000;
     private readonly Timer collapseTimer;
     private static readonly Rectangle Bar = new Rectangle(0, 0, TouchBarDisplay.Width, TouchBarDisplay.Height);
@@ -352,9 +352,14 @@ internal sealed class TouchBarHost : IDisposable
         var frame = new byte[TouchBarDisplay.FrameBytes];
         using (var bitmap = new Bitmap(TouchBarDisplay.Width, TouchBarDisplay.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
         {
+            int lastExpanded = -1, lastPressed = -1, closing = -1, released = -1;
+            var closeClock = Stopwatch.StartNew(); var pressClock = Stopwatch.StartNew(); var releaseClock = Stopwatch.StartNew();
+            bool wasAnimating = false;
             while (!disposed)
             {
                 wake.WaitOne();
+                var frameClock = Stopwatch.StartNew();
+                bool animating = false;
                 if (disposed) break;
                 bool reopen, full, partial;
                 List<TouchBarKey> keys;
@@ -371,6 +376,7 @@ internal sealed class TouchBarHost : IDisposable
                     {
                         // Different keys (Fn, another program): indexes into the old list are meaningless.
                         pressed = -1; expanded = -1; sliderAction = 0; cancelled = true;
+                        closing = -1; released = -1; lastExpanded = -1; lastPressed = -1;
                         repeatTimer.Change(Timeout.Infinite, Timeout.Infinite);
                     }
                     shown = keys;
@@ -380,6 +386,36 @@ internal sealed class TouchBarHost : IDisposable
                     state.SliderLevel = sliderLevel;
                     double t = Math.Min(1, openClock.Elapsed.TotalMilliseconds / OpenMs);
                     state.Open = expanded >= 0 ? (float)(1 - Math.Pow(1 - t, 3)) : 1;   // ease-out
+                    animating = expanded >= 0 && t < 1;
+                    // Closing: the panel shrinks back into its key.
+                    if (expanded < 0 && lastExpanded >= 0 && lastExpanded < keys.Count) { closing = lastExpanded; closeClock.Restart(); }
+                    if (expanded >= 0) closing = -1;
+                    lastExpanded = expanded;
+                    if (closing >= 0)
+                    {
+                        double c = Math.Min(1, closeClock.Elapsed.TotalMilliseconds / CloseMs);
+                        if (c >= 1) closing = -1;
+                        else { state.Expanded = closing; state.Open = (float)Math.Pow(1 - c, 3); animating = true; }
+                    }
+                    // Press: quick fade in; release: slower fade out.
+                    if (pressed != lastPressed)
+                    {
+                        if (lastPressed >= 0) { released = lastPressed; releaseClock.Restart(); }
+                        if (pressed >= 0) { pressClock.Restart(); if (released == pressed) released = -1; }
+                        lastPressed = pressed;
+                    }
+                    if (pressed >= 0)
+                    {
+                        double p = Math.Min(1, pressClock.Elapsed.TotalMilliseconds / PressMs);
+                        state.PressAmount = (float)(1 - Math.Pow(1 - p, 2));
+                        if (p < 1) animating = true;
+                    }
+                    if (released >= 0 && released < keys.Count)
+                    {
+                        double r = Math.Min(1, releaseClock.Elapsed.TotalMilliseconds / ReleaseMs);
+                        if (r >= 1) released = -1;
+                        else { state.Released = released; state.ReleaseAmount = (float)Math.Pow(1 - r, 2); animating = true; }
+                    }
                     state.FnLayer = previewKeys == null && (fnHeld || fnLatched);
                 }
                 try
@@ -398,8 +434,17 @@ internal sealed class TouchBarHost : IDisposable
                     }
                     TouchBarDisplay.Encode(bitmap, frame);
                     var clock = Stopwatch.StartNew();
-                    channel.Send(frame, partial, full);
-                    if (state.Expanded >= 0 && state.Open < 1) wake.Set();   // next animation frame
+                    // Animation and slider frames change a few keys: send only the changed columns.
+                    // The frame after an animation goes out whole, so nothing stale can remain.
+                    bool small = animating || state.SliderAction != 0;
+                    channel.Send(frame, partial || (small && wasAnimating), full);
+                    wasAnimating = small;
+                    if (animating)
+                    {
+                        int rest = 16 - (int)frameClock.ElapsedMilliseconds;   // about 60 frames a second at most
+                        if (rest > 0) Thread.Sleep(rest);
+                        wake.Set();   // next animation frame
+                    }
                     if (clock.ElapsedMilliseconds > 30) TouchBarLog.Write("Slow frame send: " + clock.ElapsedMilliseconds + " ms, " + channel.LastColumns + " columns");
                     SetStatus(input != null ? "Touch Bar active." : "Touch Bar shows the layout. Touch input is unavailable.");
                 }

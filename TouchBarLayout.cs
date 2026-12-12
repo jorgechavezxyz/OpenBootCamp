@@ -339,6 +339,9 @@ internal sealed class TouchBarState
     internal int Expanded = -1;         // slider key opened as a compact slider (Control Strip style)
     internal bool FnLayer;              // the keys come from the Fn layer
     internal float Open = 1;            // slider panel opening animation, 0..1
+    internal float PressAmount = 1;     // pressed key's fade-in, 0..1
+    internal int Released = -1;         // key fading back after release
+    internal float ReleaseAmount;       // its remaining highlight, 1..0
 }
 
 internal static class TouchBarRenderer
@@ -367,6 +370,7 @@ internal static class TouchBarRenderer
                 var key = new RectangleF(cell.Left + gap / 2, cell.Top + inset, Math.Max(1, cell.Width - gap), cell.Height - 2 * inset);
                 TouchBarKey item = keys[i];
                 bool pressed = state != null && state.Pressed == i;
+                float amount = state == null ? 0 : pressed ? state.PressAmount : state.Released == i ? state.ReleaseAmount : 0;
                 bool highlight = state != null && state.Highlight == i;
                 TouchBarKind kind = TouchBarActions.Kind(item.Action);
                 if (highlight)
@@ -379,7 +383,7 @@ internal static class TouchBarRenderer
                     continue;
                 }
                 if (kind != TouchBarKind.Widget && !(item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label)))
-                    DrawKey(g, key, radius, pressed, highlight, k);
+                    DrawKey(g, key, radius, amount, highlight, k);
                 try { DrawContent(g, key, item, font, hardware); }
                 catch (Exception ex) { System.Diagnostics.Trace.WriteLine("Key draw failed: " + ex.Message); }   // one bad key must not stop the bar
                 if (pressed && item.Action == TouchBarActions.App && String.IsNullOrEmpty(item.Label))
@@ -400,9 +404,14 @@ internal static class TouchBarRenderer
     // Flat key like the stock Touch Bar: one solid gray, lighter while pressed.
     private static readonly Color KeyIdle = Color.FromArgb(66, 66, 69), KeyDown = Color.FromArgb(118, 118, 122);
 
-    private static void DrawKey(Graphics g, RectangleF key, float radius, bool pressed, bool highlight, float k)
+    private static void DrawKey(Graphics g, RectangleF key, float radius, float pressed, bool highlight, float k)
     {
-        Theme.FillRound(g, pressed ? KeyDown : highlight ? Color.FromArgb(84, 84, 88) : KeyIdle, key, radius);
+        Color idle = highlight ? Color.FromArgb(84, 84, 88) : KeyIdle;
+        pressed = Math.Max(0, Math.Min(1, pressed));
+        Theme.FillRound(g, Color.FromArgb(
+            (int)(idle.R + (KeyDown.R - idle.R) * pressed),
+            (int)(idle.G + (KeyDown.G - idle.G) * pressed),
+            (int)(idle.B + (KeyDown.B - idle.B) * pressed)), key, radius);
     }
 
     // ───────────── Compact slider (Control Strip style) ─────────────
@@ -452,11 +461,19 @@ internal static class TouchBarRenderer
         RectangleF panel, close, track;
         SliderPanel(bounds, keys, state.Expanded, hardware, state.Open, out panel, out close, out track);
         float k = hardware ? 1 : Theme.Scale, h = bounds.Height;
+        if (state.Open < 1)
+        {
+            // The keys the panel will cover fade out while it grows (and back in while it shrinks).
+            RectangleF full, c2, t2;
+            SliderPanel(bounds, keys, state.Expanded, hardware, 1, out full, out c2, out t2);
+            using (var veil = new SolidBrush(Color.FromArgb((int)(255 * Math.Max(0, Math.Min(1, state.Open))), Color.Black)))
+                g.FillRectangle(veil, full.X, full.Y, full.Width, full.Height);
+        }
         using (var black = new SolidBrush(Color.Black))
             g.FillRectangle(black, panel.X, panel.Y, panel.Width, panel.Height);
         if (track.Width < h) return;   // still opening: just the growing panel
         g.SetClip(panel);
-        DrawKey(g, close, radius, false, false, k);
+        DrawKey(g, close, radius, 0, false, k);
         Theme.Glyph(g, "", h * 0.32f, Color.White, close, false);   // close (×)
         int action = keys[state.Expanded].Action;
         var icon = new RectangleF(close.Right + h * 0.1f, panel.Top, h * 0.85f, h);
