@@ -707,9 +707,12 @@ internal sealed partial class ControlPanel : Form
             lastCoolingReading = reading;
             if (!IsDisposed) fanStatus.Text = "Last reading at " + DateTime.Now.ToString("T") + ".";
         }
-        catch (CoolingHardware.SmcBusyException)
+        catch (CoolingHardware.SmcBusyException ex)
         {
-            // Momentary: keep the last reading and the ready state.
+            // Usually momentary: keep the last reading and the ready state. With no reading yet, say why.
+            if (lastCoolingReading == null && !IsDisposed)
+                fanStatus.Text = System.Diagnostics.Process.GetProcessesByName("MacsFanControl").Length > 0
+                    ? "Macs Fan Control is using the fans. Quit it to control them here." : ex.Message;
         }
         catch (Win32Exception ex)
         {
@@ -735,6 +738,7 @@ internal sealed partial class ControlPanel : Form
 
     private async Task SelectFanMode(int mode)
     {
+        resumeFanMode = -1;   // a choice made after wake replaces the one from before sleep
         if (preview)
         {
             fanMode = mode;
@@ -1019,7 +1023,7 @@ internal sealed partial class ControlPanel : Form
             // before it restores: hand the fans back to the SMC here, waiting at most 2 seconds.
             if (e.CloseReason == CloseReason.WindowsShutDown)
             {
-                try { Task.Run(() => CoolingHardware.RestoreAutomaticFans()).Wait(2000); } catch (Exception) { }
+                try { Task.Run(() => CoolingHardware.RestoreAutomaticFans()).Wait(4000); } catch (Exception) { }
                 return;
             }
             closeAfterFanStop = true;
@@ -1041,12 +1045,12 @@ internal sealed partial class ControlPanel : Form
         {
             await Task.Delay(5000);   // let the SMC and drivers settle
             if (IsDisposed) return;
-            int mode = resumeFanMode;
-            resumeFanMode = -1;
             // The pre-sleep run may still be winding down after a slow wake: give it time to finish.
             for (int i = 0; i < 20 && (fanControlStop != null || readingFans) && !IsDisposed; i++)
                 await Task.Delay(500);
             if (IsDisposed) return;
+            int mode = resumeFanMode;   // read late: a mode chosen during the wait clears it
+            resumeFanMode = -1;
             if ((mode == 1 || mode == 2) && fanControlStop == null && !readingFans && coolingReady)
                 await SelectFanMode(mode);
             if (!IsDisposed) await RefreshTdp();

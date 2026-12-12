@@ -70,10 +70,10 @@ internal sealed class PowerLimitsService : IDisposable
     internal static PowerLimitsService Start()
     {
         var s = new PowerLimitsService();
+        lock (s.gate) s.Open();   // reads the rated TDP first, so saved limits are checked against the right range
         s.LoadSettings();
-        lock (s.gate) s.Open();
         s.ApplyWanted();
-        System.Threading.ThreadPool.QueueUserWorkItem(delegate { ChargeLimit.Reapply(); });
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate { lock (s.chargeGate) ChargeLimit.Reapply(); });
         s.pipeThread = new Thread(s.Serve) { IsBackground = true, Name = "Power pipe" };
         s.pipeThread.Start();
         s.sampleThread = new Thread(s.Sample) { IsBackground = true, Name = "Power sampler" };
@@ -318,6 +318,7 @@ internal sealed class PowerLimitsService : IDisposable
         }
         lock (gate)
         {
+            if (stop.WaitOne(0)) return "error The service is stopping.";   // never reopen the driver after Dispose
             try
             {
                 if (p[0] == "set" && p.Length == 3)

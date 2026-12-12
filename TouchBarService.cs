@@ -115,6 +115,7 @@ internal sealed class TouchBarService : ServiceBase
                         }
                         if (released != null) released.Set();   // port is free: the user app may connect
                         retry = 1000;
+                        nextStart = DateTime.MinValue;
                     }
                     else if (host == null && DateTime.UtcNow >= nextStart)
                     {

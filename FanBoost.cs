@@ -204,7 +204,7 @@ internal static partial class CoolingHardware
                 WaitForFanTarget(handle, fan, forceBits, targets[fan], stop);
             }
             progress("Targets confirmed: " + Rpm(targets) + ".");
-            while (!stop.WaitHandle.WaitOne(2000))
+            while (PauseAndWait(handle, stop))
                 {
                     double temperature = GetCurveTemperature(handle);
                     var actual = new double[count];
@@ -234,6 +234,8 @@ internal static partial class CoolingHardware
         catch (Exception ex) { failure = ex; }
         finally
         {
+            if (touched > 0)
+                try { handle.Resume(); } catch (Exception) { }   // closed if a pause was cut short
             for (int fan = 0; fan < touched; fan++)
             {
                 string error = RestoreFanAuto(handle, fan);
@@ -246,6 +248,15 @@ internal static partial class CoolingHardware
         if (failure != null)
             throw new IOException("Manual control stopped. Automatic mode verified for the fans touched. " + failure.Message, failure);
         return touched == 0 ? "Manual control canceled." : "Apple automatic fan control restored.";
+    }
+
+    // Waits 2 s with the SMC handle closed; false when control was cancelled.
+    private static bool PauseAndWait(Smc handle, System.Threading.CancellationToken stop)
+    {
+        handle.Pause();
+        bool cancelled = stop.WaitHandle.WaitOne(2000);
+        handle.Resume();
+        return !cancelled;
     }
 
     private static string Rpm<T>(T[] values) where T : IConvertible

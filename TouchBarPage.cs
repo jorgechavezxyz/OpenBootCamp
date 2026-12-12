@@ -260,17 +260,26 @@ internal sealed partial class ControlPanel
     private async Task StartTouchBar()
     {
         LoadTouchBarProfile();
-        if (preview || touchBarHost != null) return;
+        if (preview || touchBarHost != null || touchBarStarting) return;
         TouchBarLayout layout = touchBarLayout;
-        TouchBarHost started = await Task.Run(() =>
+        int generation = touchBarGeneration;
+        touchBarStarting = true;
+        TouchBarHost started;
+        try
+        {
+        started = await Task.Run(() =>
         {
             string path = null;
             try { path = TouchBarDisplay.Find(); }
             catch (Exception ex) { Trace.WriteLine("Touch Bar discovery: " + ex.Message); }
             return path == null ? null : TouchBarHost.Start(layout);
         });
+        }
+        catch (Exception ex) { TouchBarLog.Write("Touch Bar start: " + ex.Message); return; }
+        finally { touchBarStarting = false; }
         if (started == null) return;
-        if (IsDisposed || touchBarHost != null) { started.Dispose(); return; }
+        // Stopped (e.g. Apple's driver restored) or already started while this was waiting: drop it.
+        if (IsDisposed || touchBarHost != null || generation != touchBarGeneration) { started.Dispose(); return; }
         touchBarHost = started;
         WatchForeground();
     }
@@ -279,6 +288,7 @@ internal sealed partial class ControlPanel
     {
         if (preview) return "Preview mode. Hardware access is disabled.";
         if (touchBarHost != null) return null;
+        if (touchBarStarting) return "The Touch Bar is still starting. Try again in a few seconds.";
         touchBarHost = TouchBarHost.Start(touchBarLayout);
         if (touchBarHost == null)
             return "Another openbootcamp window is driving the Touch Bar.";
@@ -311,8 +321,12 @@ internal sealed partial class ControlPanel
         touchBarHost.SetProgram(name);
     }
 
+    private bool touchBarStarting;
+    private int touchBarGeneration;
+
     private void StopTouchBar()
     {
+        touchBarGeneration++;
         if (foregroundHook != IntPtr.Zero)
         {
             UnhookWinEvent(foregroundHook);

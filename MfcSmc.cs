@@ -7,10 +7,22 @@ using Microsoft.Win32.SafeHandles;
 // An open SMC connection: the Macs Fan Control driver or PawnIO with the AppleT2Smc module.
 internal sealed class Smc : IDisposable
 {
-    internal readonly SafeFileHandle Handle;
+    internal SafeFileHandle Handle { get; private set; }
     internal readonly bool Mfc;
     internal Smc(SafeFileHandle handle, bool mfc) { Handle = handle; Mfc = mfc; }
     public void Dispose() { Handle.Dispose(); }
+
+    // The Macs Fan Control driver allows one handle at a time: a long-running user (fan control)
+    // lets go between ticks so readings, the charge limit and the service can use it.
+    internal void Pause() { if (Mfc) Handle.Dispose(); }
+
+    internal void Resume()
+    {
+        if (!Mfc || !Handle.IsClosed) return;
+        SafeFileHandle h = MfcSmc.Open();
+        if (h == null) throw new System.IO.IOException("The Apple SMC stayed busy.");
+        Handle = h;
+    }
 }
 
 // The signed Apple SMC driver installed with Macs Fan Control (service "AppleSMC", \\.\APPLESMC).

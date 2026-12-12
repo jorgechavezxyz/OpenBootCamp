@@ -10,7 +10,7 @@ using System.Threading;
 internal sealed class TouchBarHost : IDisposable
 {
     private const int RepeatDelay = 380, RepeatInterval = 70, RetryDelay = 4000, WidgetInterval = 10000;
-    private const string MutexName = @"Local\T2Control.TouchBar";
+    private const string MutexName = @"Local\openbootcamp.TouchBarOwner";
 
     private readonly object sync = new object();
     private readonly AutoResetEvent wake = new AutoResetEvent(false);
@@ -66,7 +66,9 @@ internal sealed class TouchBarHost : IDisposable
     internal static TouchBarHost Start(TouchBarLayout layout)
     {
         // A process that exits without disposing closes its handle, and the semaphore goes with it.
-        var mutex = new Semaphore(1, 1, MutexName);
+        Semaphore mutex;
+        try { mutex = new Semaphore(1, 1, MutexName); }
+        catch (WaitHandleCannotBeOpenedException) { return null; }   // something else owns that name
         bool owned = mutex.WaitOne(0);
         if (!owned)
         {
