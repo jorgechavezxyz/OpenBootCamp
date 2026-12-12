@@ -840,7 +840,7 @@ internal sealed partial class ControlPanel : Form
             var text = new StringBuilder();
             foreach (int[] curve in fanCurves)
                 text.AppendLine(String.Join(" ", Array.ConvertAll(curve, v => v.ToString(CultureInfo.InvariantCulture))));
-            File.WriteAllText(FanCurvesPath, text.ToString());
+            PowerLimitsService.WriteFileSafely(FanCurvesPath, text.ToString());
         }
         catch (Exception) { }
     }
@@ -1099,49 +1099,51 @@ internal sealed partial class ControlPanel : Form
 
     private void ShowTools()
     {
-        using (Form dialog = Theme.NewWindow("openbootcamp — Tools", 760, 520))
+        using (Form dialog = Theme.NewWindow("openbootcamp — Tools", 560, 520))
         {
-            const int M = 20, W = 720;
-            Place(dialog, new Header("", "Diagnostics"), M, 16, W, 30);
-            string[] names = { "Status", "Device report", "Copy", "Trackpad", "Audio" };
-            string[] glyphs = { "\uE9D9", "\uE721", "\uE8C8", "\uEFA5", "\uE767" };
-            var buttons = new FlatButton[names.Length];
-            for (int i = 0; i < names.Length; i++)
-                buttons[i] = Place(dialog, new FlatButton(glyphs[i], names[i], i == 0), M + i * (W + 8) / names.Length, 56, (W + 8) / names.Length - 8, 40);
-            var report = Place(dialog, new TextBox
+            const int M = 20, W = 520;
+            Place(dialog, new Header("\uE90F", "Tools"), M, 16, W, 30);
+            var trackpad = Place(dialog, new FlatButton("\uEFA5", "Trackpad drivers"), M, 56, (W - 8) / 2, 44);
+            var audio = Place(dialog, new FlatButton("\uE767", "Audio"), M + (W - 8) / 2 + 8, 56, (W - 8) / 2, 44);
+            trackpad.Enabled = audio.Enabled = !preview;
+            trackpad.Click += delegate { ShowTrackpadSupport(); };
+            audio.Click += delegate { ShowAudioTools(); };
+
+            var head = Place(dialog, new Header("\uE9D9", "System check"), M, 124, W, 30);
+            head.Detail = "Version " + Application.ProductVersion.Replace(".0.0", ".0");
+            var list = Place(dialog, new CheckList { Placeholder = preview ? "Disabled in preview mode." : "Checking…" }, M, 162, W, 7 * 40);
+            var copy = Place(dialog, new FlatButton("\uE8C8", "Copy report for support"), M, 162 + 7 * 40 + 14, 260, 40);
+            var note = Place(dialog, new Caption("", 9f, Theme.Muted), M + 272, 162 + 7 * 40 + 14, W - 272, 40);
+            copy.Enabled = false;
+            System.Collections.Generic.List<string[]> rows = null;
+            copy.Click += async delegate
             {
-                Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false,
-                BackColor = Theme.Card, ForeColor = Theme.Text, Font = Theme.F("Consolas", 9.5f), BorderStyle = BorderStyle.FixedSingle
-            }, M, 110, W, 390);
-            string last = null;
-            foreach (int i in new[] { 0, 1, 3, 4 })
-                buttons[i].Enabled = !preview;
-            buttons[2].Enabled = false;
-            Func<Func<string>, Task> show = async build =>
-            {
-                buttons[0].Enabled = buttons[1].Enabled = buttons[2].Enabled = false;
-                report.Text = "Checking…";
-                try { last = await Task.Run(build); }
-                catch (Exception ex) { last = "Unavailable. " + ex.Message; }
-                if (report.IsDisposed) return;
-                report.Text = last.Replace("\r\n", "\n").Replace("\n", "\r\n");
-                buttons[0].Enabled = buttons[1].Enabled = buttons[2].Enabled = true;
+                copy.Enabled = false;
+                note.Text = "Collecting the device list…";
+                string text;
+                try { text = await Task.Run(() => ChecksText(rows) + Environment.NewLine + BuildReport()); }
+                catch (Exception ex) { text = "Report unavailable. " + ex.Message; }
+                if (dialog.IsDisposed) return;
+                copy.Enabled = true;
+                try { Clipboard.SetText(text); note.Text = "Copied. Paste it into your issue or message."; }
+                catch (System.Runtime.InteropServices.ExternalException) { note.Text = "The clipboard is busy. Try again."; }
             };
-            buttons[0].Click += async delegate { await show(BuildStatus); };
-            buttons[1].Click += async delegate { await show(BuildReport); };
-            buttons[2].Click += delegate
-            {
-                try { Clipboard.SetText(last); }
-                catch (System.Runtime.InteropServices.ExternalException) { MessageBox.Show(dialog, "Clipboard is busy. Select and copy the report manually.", Text); }
-            };
-            buttons[3].Click += delegate { ShowTrackpadSupport(); };
-            buttons[4].Click += delegate { ShowAudioTools(); };
-            if (preview) report.Text = "Preview mode. Diagnostics are disabled.";
-            else dialog.Shown += async delegate { await show(BuildStatus); };   // status loads by itself
+            if (!preview)
+                dialog.Shown += async delegate
+                {
+                    try { rows = await Task.Run(() => BuildChecks()); }
+                    catch (Exception ex) { rows = new System.Collections.Generic.List<string[]> { new[] { "0", "System check", ex.Message } }; }
+                    if (dialog.IsDisposed) return;
+                    list.Rows = rows;
+                    list.Height = Math.Max(1, rows.Count) * Theme.Si(40);
+                    list.Invalidate();
+                    copy.Top = note.Top = list.Bottom + Theme.Si(14);
+                    dialog.ClientSize = new Size(dialog.ClientSize.Width, copy.Bottom + Theme.Si(20));
+                    copy.Enabled = true;
+                };
             Theme.ShowScaled(dialog, this);
         }
     }
-
     private string BuildReport()
     {
         const string windows = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";

@@ -21,18 +21,30 @@ internal sealed class Smc : IDisposable
 // It reports no type, so the type is inferred from the key and length.
 internal static class MfcSmc
 {
+    // The driver allows one open handle at a time: a second open while another reading is in
+    // flight fails with "access denied", which still means the driver is there.
     internal static bool Available()
     {
-        using (SafeFileHandle h = Open()) return h != null;
+        SafeFileHandle h = CreateFile(@"\\.\APPLESMC", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+        bool present = !h.IsInvalid || error == 5;
+        h.Dispose();
+        return present;
     }
 
-    // Null when the driver isn't installed or running.
+    // Null when the driver isn't installed or running. Waits up to 1.5 s while another
+    // reading (this app, its worker or the service) holds the driver's single handle.
     internal static SafeFileHandle Open()
     {
-        SafeFileHandle h = CreateFile(@"\\.\APPLESMC", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
-        if (!h.IsInvalid) return h;
-        h.Dispose();
-        return null;
+        for (int attempt = 0; ; attempt++)
+        {
+            SafeFileHandle h = CreateFile(@"\\.\APPLESMC", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (!h.IsInvalid) return h;
+            int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            h.Dispose();
+            if (error != 5 || attempt >= 30) return null;
+            System.Threading.Thread.Sleep(50);
+        }
     }
 
     // Same contract as the PawnIO reader: command 0x13 = key info (length, 4-char type), 0x10 = data.

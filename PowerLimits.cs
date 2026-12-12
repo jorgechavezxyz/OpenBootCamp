@@ -231,18 +231,13 @@ internal sealed class PowerLimitsService : IDisposable
                     PipeAccessRights.ReadWrite, AccessControlType.Allow));
                 security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
                     PipeAccessRights.FullControl, AccessControlType.Allow));
-                using (var pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous, 512, 512, security))
-                {
-                    pipe.WaitForConnection();
-                    // One short line, read with a deadline: a client that connects and stays silent
-                    // (or streams endlessly) is dropped instead of blocking the pipe for everyone.
-                    string line = ReadLine(pipe, 128, 2000);
-                    if (line == null) continue;
-                    byte[] reply = Encoding.ASCII.GetBytes(Handle(line) + "\r\n");
-                    pipe.Write(reply, 0, reply.Length);
-                    pipe.WaitForPipeDrain();
-                }
+                // Up to 4 instances, and the next one is created as soon as a client connects: a silent
+                // client can't block the pipe, and the name is never free for another process to take.
+                var pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 4, PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous, 512, 512, security);
+                try { pipe.WaitForConnection(); }
+                catch (Exception) { pipe.Dispose(); throw; }
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate { Respond(pipe); });
             }
             catch (Exception ex)
             {
@@ -250,6 +245,33 @@ internal sealed class PowerLimitsService : IDisposable
                 if (stop.WaitOne(1000)) return;
             }
         }
+    }
+
+    private void Respond(NamedPipeServerStream pipe)
+    {
+        try
+        {
+            using (pipe)
+            {
+                // One short line, read with a deadline: a client that connects and stays silent
+                // (or streams endlessly) is dropped.
+                string line = ReadLine(pipe, 128, 2000);
+                if (line == null) return;
+                byte[] reply = Encoding.ASCII.GetBytes(Handle(line) + "\r\n");
+                pipe.Write(reply, 0, reply.Length);
+                pipe.WaitForPipeDrain();
+            }
+        }
+        catch (Exception ex) { TouchBarLog.Write("Power pipe client: " + ex.Message); }
+    }
+
+    // Write to a temporary file, then swap it in: a crash or power loss never leaves a half-written file.
+    internal static void WriteFileSafely(string path, string text)
+    {
+        string staging = path + ".tmp";
+        File.WriteAllText(staging, text);
+        if (File.Exists(path)) File.Replace(staging, path, null, true);
+        else File.Move(staging, path);
     }
 
     private static string ReadLine(NamedPipeServerStream pipe, int max, int timeoutMs)
@@ -270,6 +292,8 @@ internal sealed class PowerLimitsService : IDisposable
         return null;
     }
 
+    private readonly object chargeGate = new object();
+
     private string Handle(string line)
     {
         string[] p = line.Trim().Split(' ');
@@ -286,7 +310,8 @@ internal sealed class PowerLimitsService : IDisposable
         {
             try
             {
-                int v = p.Length == 2 ? ChargeLimit.Write(Int32.Parse(p[1], CultureInfo.InvariantCulture)) : ChargeLimit.Read();
+                int v;
+                lock (chargeGate) v = p.Length == 2 ? ChargeLimit.Write(Int32.Parse(p[1], CultureInfo.InvariantCulture)) : ChargeLimit.Read();
                 return "charge " + v;
             }
             catch (Exception ex) { return "error " + ex.Message.Replace('\n', ' '); }
@@ -350,7 +375,7 @@ internal sealed class PowerLimitsService : IDisposable
         try
         {
             Directory.CreateDirectory(Folder);
-            File.WriteAllText(SettingsPath, wanted1 > 0
+            WriteFileSafely(SettingsPath, wanted1 > 0
                 ? wanted1.ToString(CultureInfo.InvariantCulture) + " " + wanted2.ToString(CultureInfo.InvariantCulture) : "");
         }
         catch (Exception ex) { TouchBarLog.Write("Power: save failed: " + ex.Message); }
@@ -459,7 +484,9 @@ internal static class PowerClient
                 var writer = new StreamWriter(pipe, Encoding.ASCII) { AutoFlush = true };
                 var reader = new StreamReader(pipe, Encoding.ASCII);
                 writer.WriteLine(command);
-                string reply = reader.ReadLine() ?? "error No reply from the openbootcamp service.";
+                var read = System.Threading.Tasks.Task.Run(() => reader.ReadLine());
+                if (!read.Wait(15000)) return new PowerState { Error = "The openbootcamp service did not answer." };
+                string reply = read.Result ?? "error No reply from the openbootcamp service.";
                 if (reply.StartsWith("error ", StringComparison.Ordinal))
                     return new PowerState { Error = reply.Substring(6) };
                 string[] p = reply.Split(new[] { ' ' }, 9);

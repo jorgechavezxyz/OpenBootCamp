@@ -3,6 +3,69 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyTitle("openbootcamp")]
+[assembly: System.Reflection.AssemblyProduct("openbootcamp")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.1.0.0")]
+
+// Tools: System check: one row per piece of setup, green when it works, amber with the reason when not.
+internal sealed class CheckList : Control
+{
+    internal System.Collections.Generic.List<string[]> Rows = new System.Collections.Generic.List<string[]>();   // ok, name, detail
+    internal string Placeholder = "";
+
+    internal CheckList()
+    {
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = Theme.Card;
+        Font = Theme.F("Segoe UI", 10f);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Theme.Window);
+        using (var card = new SolidBrush(Theme.Card))
+        using (GraphicsPath shape = Rounded(new RectangleF(0, 0, Width - 1, Height - 1), Theme.S(8)))
+            g.FillPath(card, shape);
+        float pad = Theme.S(14), rowH = Theme.S(40), nameW = Theme.S(170);
+        if (Rows.Count == 0)
+        {
+            TextRenderer.DrawText(g, Placeholder, Font, new Rectangle((int)pad, 0, Width - (int)(2 * pad), (int)rowH), Theme.Muted,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            return;
+        }
+        using (var bold = new Font(Font, FontStyle.Bold))
+        using (var line = new Pen(Theme.Divider))
+            for (int i = 0; i < Rows.Count; i++)
+            {
+                float y = i * rowH;
+                bool ok = Rows[i][0] == "1";
+                float d = Theme.S(9);
+                using (var dot = new SolidBrush(ok ? Color.FromArgb(64, 196, 110) : Color.FromArgb(236, 168, 60)))
+                    g.FillEllipse(dot, pad, y + (rowH - d) / 2, d, d);
+                var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+                TextRenderer.DrawText(g, Rows[i][1], Font, new Rectangle((int)(pad + d + Theme.S(10)), (int)y, (int)nameW, (int)rowH), Theme.Text, flags);
+                float x = pad + d + Theme.S(10) + nameW;
+                TextRenderer.DrawText(g, Rows[i][2], Font, new Rectangle((int)x, (int)y, (int)(Width - x - pad), (int)rowH), Theme.Muted, flags);
+                if (i < Rows.Count - 1) g.DrawLine(line, pad, y + rowH, Width - pad, y + rowH);
+            }
+    }
+
+    private static GraphicsPath Rounded(RectangleF r, float radius)
+    {
+        var p = new GraphicsPath();
+        float d = radius * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+}
+
 // A rounded surface that groups one section of the main window.
 internal sealed class Card : Panel
 {
@@ -171,58 +234,53 @@ internal sealed partial class ControlPanel
 
 internal sealed partial class ControlPanel
 {
-    // Tools → Status: one line per feature, saying whether it works and, if not, why.
-    private string BuildStatus()
+    // Tools → System check: the setup pieces the main window does not already show.
+    // Rows are { "1" or "0", name, detail }.
+    private System.Collections.Generic.List<string[]> BuildChecks()
     {
-        var s = new System.Text.StringBuilder();
-        Action<bool, string, string> line = (ok, name, detail) =>
-            s.AppendLine((ok ? "  OK   " : "  --   ") + name.PadRight(18) + detail);
-        s.AppendLine("openbootcamp " + Application.ProductVersion + " on " + FriendlyModel(model));
-        s.AppendLine();
+        var rows = new System.Collections.Generic.List<string[]>();
+        Action<bool, string, string> add = (ok, name, detail) => rows.Add(new[] { ok ? "1" : "0", name, detail });
         MacModel mm = MacModels.Current;
-        line(coolingSupported, "Mac model", coolingSupported ? mm.Name + (mm.Cpu != null ? ", " + mm.Cpu.Name + " CPU" : "") + (mm.T2 ? ", T2" : "") : "not a Mac: fan, power and charge features need Apple hardware");
+        add(coolingSupported, "Mac model", coolingSupported ? mm.Name : "Not a Mac: fan, power and charge features need Apple hardware");
 
         bool service = false;
         try { using (var sc = new System.ServiceProcess.ServiceController(TouchBarService.Name)) service = sc.Status == System.ServiceProcess.ServiceControllerStatus.Running; }
         catch (Exception) { }
-        line(service, "Background service", service ? "running" : "not running: power limits, charge limit and lock-screen Touch Bar need it");
+        add(service, "Background service", service ? "Running" : "Not running: power limits, charge limit and the lock-screen Touch Bar need it");
 
         PowerState p = PowerClient.Get();
-        line(p.Available, "CPU power limits", p.Available
-            ? "sustained " + p.Pl1.ToString("0") + " W, burst " + p.Pl2.ToString("0") + " W" + (p.Watts >= 0 ? ", drawing " + p.Watts.ToString("0.0") + " W now" : "")
-            : (p.Error ?? "unavailable"));
+        add(p.Available, "CPU power control", p.Available ? MacModels.Power.Name : (p.Error ?? "Unavailable"));
 
         bool mfc = MfcSmc.Available();
         bool pawn = !CoolingHardware.DriverMissing() && CoolingHardware.FindModule() != null;
-        line(mfc || pawn, "Fan driver", mfc ? "Macs Fan Control SMC driver (no administrator rights needed)"
-            : pawn ? "PawnIO (reading fans needs administrator rights)" : "none: install Macs Fan Control 1.5.16 from the installer, or set up PawnIO");
-        if (mfc || pawn)
-        {
-            try
-            {
-                CoolingReading r = CoolingHardware.ReadCooling();
-                line(true, r.Speeds.Length == 1 ? "Fan" : "Fans", String.Join(" / ", Array.ConvertAll(r.Speeds, v => v.ToString("N0"))) + " RPM"
-                    + (r.Temperature.HasValue ? ", CPU " + r.Temperature.Value.ToString("N0") + " °C" : ""));
-                foreach (string detail in CoolingHardware.ReadFanDetails().Split('\n'))
-                    if (detail.Trim().Length > 0) s.AppendLine("                         " + detail.Trim());
-            }
-            catch (Exception ex) { line(false, "Fans", ex.Message); }
-        }
+        add(mfc || pawn, "Fan driver", mfc ? "Macs Fan Control SMC driver" : pawn ? "PawnIO (reading fans needs administrator rights)"
+            : "None: rerun the installer with the fan control driver ticked");
+        add(ChargeLimit.DriverInstalled(), "Charge limit", ChargeLimit.DriverInstalled() ? "Available" : "Needs the Macs Fan Control driver");
 
-        if (!ChargeLimit.DriverInstalled()) line(false, "Charge limit", "needs the Macs Fan Control driver");
-        else
-            try { line(true, "Charge limit", PowerClient.Charge(0) + " %"); }
-            catch (Exception ex) { line(false, "Charge limit", ex.Message); }
-
-        line(touchBarPath != null, "Touch Bar display", touchBarPath != null ? "Windows drivers (custom layouts)" : "Apple driver: custom layouts need Touch Bar setup");
-        if (touchBarHost != null) line(true, "Touch Bar", touchBarHost.Status + (touchBarHost.FnSupported ? " Fn key tracked." : " Fn key not reported."));
+        if (mm.TouchBar || touchBarPath != null)
+            add(touchBarPath != null, "Touch Bar", touchBarPath == null ? "Apple driver: run Touch Bar setup for custom layouts"
+                : touchBarHost != null ? touchBarHost.Status + (touchBarHost.FnSupported ? " Fn key tracked." : "") : "Windows driver installed");
 
         MacBoot.Target mac = MacBoot.Find();
-        line(mac != null, "macOS", mac != null ? "found on partition " + mac.Number + ": Restart in macOS available" : "not installed");
+        add(mac != null, "macOS", mac != null ? "Found on partition " + mac.Number : "Not installed");
+        return rows;
+    }
+
+    private string ChecksText(System.Collections.Generic.IEnumerable<string[]> rows)
+    {
+        var s = new System.Text.StringBuilder();
+        s.AppendLine("openbootcamp " + Application.ProductVersion + " on " + FriendlyModel(model));
+        foreach (string[] r in rows)
+            s.AppendLine((r[0] == "1" ? "OK  " : "--  ") + r[1].PadRight(20) + r[2]);
+        try
+        {
+            foreach (string detail in CoolingHardware.ReadFanDetails().Split('\n'))
+                if (detail.Trim().Length > 0) s.AppendLine("    " + detail.Trim());
+        }
+        catch (Exception) { }
         return s.ToString();
     }
 }
-
 internal sealed partial class ControlPanel
 {
     // Shows a notification when the service has restarted a failed Wi-Fi adapter.

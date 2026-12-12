@@ -43,8 +43,8 @@ internal static class ChargeLimit
                         (ex.InnerException != null ? ex.InnerException.Message : ex.Message));
                 }
             }
-        SafeFileHandle h = CreateFile(@"\\.\APPLESMC", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
-        if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "Open the Apple SMC driver failed.");
+        SafeFileHandle h = MfcSmc.Open();   // waits while a fan reading holds the driver's single handle
+        if (h == null) throw new InvalidOperationException("The Apple SMC driver is busy or not running. Try again.");
         return h;
     }
 
@@ -92,7 +92,7 @@ internal static class ChargeLimit
     private static void Save(int percent)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
-        File.WriteAllText(SettingsPath, percent.ToString());
+        PowerLimitsService.WriteFileSafely(SettingsPath, percent.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     // Service start: put the saved limit back in case an SMC reset cleared it.
