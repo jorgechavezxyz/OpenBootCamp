@@ -591,7 +591,20 @@ internal static class TouchBarRenderer
             Theme.Glyph(g, glyph, glyphSize * 0.85f, Color.White, new RectangleF(left, key.Top, key.Height * 0.7f, key.Height), false);
             textArea = new RectangleF(left + key.Height * 0.8f, key.Top, measured.Width + 2, key.Height);
         }
-        TextRenderer.DrawText(g, text, font, Rectangle.Round(textArea), Color.White,
+        // F1-F12 and esc: one short word, drawn as large as the key height allows.
+        if (!both && String.IsNullOrEmpty(item.Label) && (action == TouchBarActions.Esc || (action >= TouchBarActions.F1 && action <= TouchBarActions.F12)))
+        {
+            float px = key.Height * (hardware ? 0.8f : 0.62f);
+            using (var big = new Font(font.FontFamily, px, font.Style, GraphicsUnit.Pixel))
+            {
+                while (px > font.Size && TextRenderer.MeasureText(g, text, big, Size.Empty, TextFormatFlags.NoPadding).Width > key.Width - key.Height * 0.4f)
+                    px -= 1;
+                using (var fit = new Font(font.FontFamily, px, font.Style, GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g, text, fit, Rectangle.Round(key), Color.White,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            }
+            return;
+        }        TextRenderer.DrawText(g, text, font, Rectangle.Round(textArea), Color.White,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix
             | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
     }
