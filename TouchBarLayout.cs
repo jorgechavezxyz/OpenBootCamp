@@ -302,7 +302,7 @@ internal sealed class TouchBarLayout
         if (keys.Count == 0) return edges;
         int first = 0;
         double start = 0;
-        if (keys.Count > 1 && keys[0].Action == TouchBarActions.Esc) { start = EscShare; first = 1; edges[1] = start; }
+        if (keys.Count > 1 && keys[0].Action == TouchBarActions.Esc) { start = Math.Min(0.5, EscShare * keys[0].Width); first = 1; edges[1] = start; }
         double total = 0;
         for (int i = first; i < keys.Count; i++) total += keys[i].Width;
         double x = start;
@@ -502,7 +502,7 @@ internal static class TouchBarRenderer
         }
         using (var black = new SolidBrush(Color.Black))
             g.FillRectangle(black, panel.X, panel.Y, panel.Width, panel.Height);
-        if (track.Width < h) return;   // still opening: just the growing panel
+        if (state.Open < 1 && track.Width < h) return;   // still opening: just the growing panel
         g.SetClip(panel);
         DrawKey(g, close, radius, 0, false, k);
         Theme.Glyph(g, "", h * 0.32f, Color.White, close, false);   // close (×)

@@ -31,6 +31,7 @@ internal sealed class TouchBarHost : IDisposable
     private float sliderLevel;
     private int expanded = -1;          // slider key currently opened (Control Strip style)
     private readonly Stopwatch openClock = Stopwatch.StartNew();
+    private bool panelMoving;            // slider panel opening or closing (set by the render thread)
     private const double OpenMs = 160, CloseMs = 130, PressMs = 60, ReleaseMs = 180;   // animation lengths
     private const int CollapseDelay = 4000;
     private readonly Timer collapseTimer;
@@ -208,6 +209,8 @@ internal sealed class TouchBarHost : IDisposable
         cancelled = false;
         fired = false;
         pressed = -1;
+        // While the slider grows or shrinks, what is drawn differs from what a tap would hit.
+        if (panelMoving) { cancelled = true; return null; }
         collapseTimer.Change(Timeout.Infinite, Timeout.Infinite);
         if (expanded >= 0 && expanded < keys.Count && TouchBarActions.Kind(keys[expanded].Action) == TouchBarKind.Slider)
         {
@@ -417,6 +420,7 @@ internal sealed class TouchBarHost : IDisposable
                         else { state.Released = released; state.ReleaseAmount = (float)Math.Pow(1 - r, 2); animating = true; }
                     }
                     state.FnLayer = previewKeys == null && (fnHeld || fnLatched);
+                    panelMoving = closing >= 0 || (expanded >= 0 && t < 1);
                 }
                 try
                 {
@@ -437,7 +441,7 @@ internal sealed class TouchBarHost : IDisposable
                     // Animation and slider frames change a few keys: send only the changed columns.
                     // The frame after an animation goes out whole, so nothing stale can remain.
                     bool small = animating || state.SliderAction != 0;
-                    channel.Send(frame, partial || (small && wasAnimating), full);
+                    channel.Send(frame, partial, full);   // partial updates stay an opt-in setting
                     wasAnimating = small;
                     if (animating)
                     {

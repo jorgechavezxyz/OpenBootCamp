@@ -57,8 +57,9 @@ internal sealed class WifiRecovery : IDisposable
         bool created;
         recovered = new EventWaitHandle(false, EventResetMode.AutoReset, RecoveredName, out created, security);
 
-        // Errors (or event 5002) from the Wi-Fi adapter's own driver service.
-        string query = "*[System[Provider[@Name='" + service + "'] and (Level=1 or Level=2 or EventID=5002)]]";
+        // "Adapter not functioning" (5002) or critical events from the Wi-Fi driver; ordinary
+        // error-level messages do not mean the adapter is stuck.
+        string query = "*[System[Provider[@Name='" + service + "'] and (Level=1 or EventID=5002)]]";
         watcher = new EventLogWatcher(new EventLogQuery("System", PathType.LogName, query));
         watcher.EventRecordWritten += (sender, e) =>
         {
@@ -80,8 +81,13 @@ internal sealed class WifiRecovery : IDisposable
             using (var q = new ManagementObjectSearcher("SELECT ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPDeviceID = '" + pnpId.Replace("\\", "\\\\").Replace("'", "") + "'"))
                 foreach (ManagementObject d in q.Get())
                     using (d)
-                        if (Convert.ToInt32(d["ConfigManagerErrorCode"]) != 0)
-                            Recover("device problem code " + d["ConfigManagerErrorCode"]);
+                    {
+                        int code = Convert.ToInt32(d["ConfigManagerErrorCode"]);
+                        // 10 cannot start, 31 driver not working, 43 device reported a problem.
+                        // Others (22 = disabled by the user, ...) are left alone.
+                        if (code == 10 || code == 31 || code == 43)
+                            Recover("device problem code " + code);
+                    }
         }
         catch (Exception ex) { TouchBarLog.Write("Wi-Fi check: " + ex.Message); }
     }
@@ -89,7 +95,8 @@ internal sealed class WifiRecovery : IDisposable
     private void Recover(string reason)
     {
         if (!Enabled) { TouchBarLog.Write("Wi-Fi failure (recovery off): " + reason); return; }
-        lock (gate)
+        if (stopping || !Monitor.TryEnter(gate)) return;   // a recovery is already running
+        try
         {
             DateTime now = DateTime.UtcNow;
             if (now - last < TimeSpan.FromSeconds(90)) return;           // one failure often logs several events
@@ -104,11 +111,13 @@ internal sealed class WifiRecovery : IDisposable
                 using (ManagementObject adapter = Adapter())
                 {
                     if (adapter == null) throw new InvalidOperationException("The Wi-Fi adapter is missing.");
-                    adapter.InvokeMethod("Disable", null);
+                    uint rc = Convert.ToUInt32(adapter.InvokeMethod("Disable", null));
+                    if (rc != 0) throw new InvalidOperationException("Windows refused to turn the adapter off (code " + rc + ").");
                     Thread.Sleep(3000);
-                    adapter.InvokeMethod("Enable", null);
+                    rc = Convert.ToUInt32(adapter.InvokeMethod("Enable", null));
+                    if (rc != 0) throw new InvalidOperationException("Windows refused to turn the adapter back on (code " + rc + ").");
                 }
-                for (int i = 0; i < 30 && !ok; i++)
+                for (int i = 0; i < 30 && !ok && !stopping; i++)
                 {
                     Thread.Sleep(1000);
                     ok = AdapterWorking();
@@ -122,11 +131,14 @@ internal sealed class WifiRecovery : IDisposable
             {
                 Directory.CreateDirectory(Folder);
                 File.WriteAllText(ResultPath, (ok ? "ok" : "fail") + "\n" + detail);
-                if (recovered != null) recovered.Set();
+                if (recovered != null && !stopping) recovered.Set();
             }
             catch (Exception) { }
         }
+        finally { Monitor.Exit(gate); }
     }
+
+    private volatile bool stopping;
 
     private ManagementObject Adapter()
     {
@@ -165,6 +177,10 @@ internal sealed class WifiRecovery : IDisposable
 
     public void Dispose()
     {
+        stopping = true;
+        if (watcher != null) watcher.Enabled = false;
+        if (!Monitor.TryEnter(gate, 10000)) return;   // let a running restart finish first
+        Monitor.Exit(gate);
         if (watcher != null) { watcher.Enabled = false; watcher.Dispose(); watcher = null; }
         if (recovered != null) { recovered.Dispose(); recovered = null; }
     }
