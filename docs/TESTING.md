@@ -31,6 +31,7 @@ Result values: **Pass**, **Fail** (add a note), **Skip** (add the reason).
 | 2.3 | Observe package watts at idle and under normal CPU load | Live watts update. Record measured watts separately from applied limits | |
 | 2.4 | Sleep and resume with a saved power profile | The service reapplies supported package power limits | |
 | 2.5 | Save, reload and delete a profile in Fans and Power | Values round-trip and the profile list updates | |
+| 2.6 | On compatible hardware, open Fans and Power → Speed Shift EPP, change both values and apply | `powercfg /qh SCHEME_CURRENT SUB_PROCESSOR PERFEPP` reports the requested AC and battery policy values | |
 
 ## 3. Fans
 

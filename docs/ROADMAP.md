@@ -1,16 +1,16 @@
 # OpenBootCamp roadmap
 
-The current public build is the [v0.2.0 pre-release](https://github.com/jorgechavezxyz/OpenBootCamp/releases/tag/v0.2.0). The reference Mac is the 2018 13-inch MacBook Pro (MacBookPro15,2 / A1989). Support on other Intel Macs is preliminary and depends on the hardware and installed drivers.
+The current public build is the [v0.3.0 pre-release](https://github.com/jorgechavezxyz/OpenBootCamp/releases/tag/v0.3.0). The reference Mac is the 2018 13-inch MacBook Pro (MacBookPro15,2 / A1989). Support on other Intel Macs is preliminary and depends on the hardware and installed drivers.
 
 See the [README](../README.md#features) for the app overview and the [hardware checklist](TESTING.md) for model-specific testing.
 
 ## Released capabilities and next checks
 
-| Area | In v0.2.0 | Next work |
+| Area | In v0.3.0 | Next work |
 | --- | --- | --- |
 | App and Tools | Tray app, redesigned Tools window, system check and copyable support report. Hardware-specific cards adapt to the model. | Validate UI scaling and per-model capability detection. |
 | Fans | Auto, Max and Curve on supported hardware. Live readings in Max and Curve. Max can work without a recognized CPU sensor. Curve requests full speed at 95 °C. | Validate fan recovery across sleep, hibernate, sign-out and shutdown on additional models. |
-| CPU power | Quiet, Balanced, Turbo and Custom profiles with sustained (PL1) and burst (PL2) package limits through signed PawnIO IntelMSR. Live package watts and model-specific caps. | Verify readback, caps and resume behavior across the expanded Intel Mac database. |
+| CPU power | Quiet, Balanced, Turbo and Custom profiles with sustained (PL1) and burst (PL2) package limits through signed PawnIO IntelMSR. Live package watts, model-specific caps and separate AC/battery Speed Shift EPP policies for the active Windows plan. | Verify readback, caps and resume behavior across the expanded Intel Mac database. |
 | Touch Bar | Custom layouts, touch input and brightness on supported T2 Touch Bars via Windows inbox USB serial. | Validate sign-in, lock screen, sleep/wake and stock-driver restoration on additional models. |
 | Battery | Battery health and cycle count. Compatible MacBooks support a 50–100% SMC charge limit through the signed Macs Fan Control SMC driver. | Verify charge-limit readback and persistence across more MacBooks. |
 | Wi-Fi | Event-driven adapter recovery for supported driver failure events. | Validate detection and recovery across adapters. |
@@ -20,7 +20,7 @@ See the [README](../README.md#features) for the app overview and the [hardware c
 
 ## Research and future work
 
-- **Touch ID and Windows Hello.** Experimental read-only Secure Enclave transport work has run on one MacBookPro15,2. Touch ID is outside the v0.2.0 release. The goal is Windows-native fingerprint enrollment and management, persistence across reboots, and Windows Hello authentication without requiring macOS. Preserve Secure Enclave protections and support coexistence with macOS.
+- **Touch ID and Windows Hello.** Experimental read-only Secure Enclave transport work has run on one MacBookPro15,2. Touch ID is outside the v0.3.0 release. The goal is Windows-native fingerprint enrollment and management, persistence across reboots, and Windows Hello authentication without requiring macOS. Preserve Secure Enclave protections and support coexistence with macOS.
 - **Keyboard and trackpad.** Investigate function-key modes, keyboard backlight, Force Touch, haptics and palm rejection. Verify hardware behavior and upstream licenses before adopting a replacement.
 - **Driver management.** Extend setup and the existing inventory and backup tools with candidate validation, verified binding and a tested path back to stock Boot Camp.
 - **Compatibility.** Record the Mac model, Windows build, app version and results before marking a feature as validated. Prioritize hardware safety, signed upstream components and independently removable modules.

@@ -40,6 +40,7 @@ Apple stopped improving Boot Camp years ago. On Windows, an Intel Mac runs hot o
 |---|---|
 | 🌡️ **Fans** | Auto, **Max** and custom **fan curves** on supported hardware. Single-fan Macs get a single curve. Max can run without a recognized CPU sensor. Curve requests full speed at 95 °C. |
 | ⚡ **CPU power** | **Quiet / Balanced / Turbo / Custom** presets that set real package power limits (PL1 sustained, PL2 burst). Built from a per-model database of Apple's measured limits and Intel's ratings, with a live watt readout. |
+| **Speed Shift EPP** | Set separate plugged-in and battery energy preferences in **Fans and Power → Speed Shift EPP**. Applies to the active Windows power plan on compatible hardware. |
 | ⌨️ **Touch Bar** | Custom layouts, per-app layouts, an Fn layer that looks like macOS, animated brightness and volume sliders, app and website keys — shown even on the lock screen. Uses Windows' own USB drivers, so Apple's driver can be restored at any time. |
 | 🔋 **Battery** | Health, cycle count and a **charge limit** (50–100 %) stored in the SMC on compatible MacBooks with the signed Macs Fan Control SMC driver. |
 | 📶 **Wi-Fi recovery** | When the Wi-Fi driver hangs ("adapter is not functioning properly"), the adapter is restarted automatically and you get a notification instead of a reboot. |
@@ -81,7 +82,7 @@ More detail is in [ROADMAP.md](docs/ROADMAP.md) and [TESTING.md](docs/TESTING.md
 
 ## Install
 
-Download `openbootcamp-setup-0.2.0.exe` from the [v0.2.0 pre-release](../../releases/tag/v0.2.0), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
+Download `openbootcamp-setup-0.3.0.exe` from the [v0.3.0 pre-release](../../releases/tag/v0.3.0), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
 
 - installs any **Apple drivers** your Mac is missing, straight from Apple, verified against Apple's catalog checksums;
 - installs the **fan control driver** (one checkbox, on by default): the Macs Fan Control release is downloaded, verified by SHA-256, and removed again, keeping only its signed SMC driver;

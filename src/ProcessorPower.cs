@@ -13,18 +13,26 @@ internal sealed class ProcessorPower
     private static readonly Guid ProcessorGroup = new Guid("54533251-82be-4824-96c1-47b60b740d00");
     private static readonly Guid MaximumState = new Guid("bc5038f7-23e0-4960-96da-33abaf5935ec");
 
+    private static readonly Guid EnergyPreference = new Guid("36687f9e-e3a5-4dbf-b1dc-15eb381c6863");
+
+    private readonly Guid settingId;
     internal readonly Guid Plan;
     internal readonly uint Ac;
     internal readonly uint Dc;
 
-    private ProcessorPower(Guid plan, uint ac, uint dc)
+    private ProcessorPower(Guid plan, Guid settingId, uint ac, uint dc)
     {
+        this.settingId = settingId;
         Plan = plan;
         Ac = ac;
         Dc = dc;
     }
 
-    internal static ProcessorPower Read()
+    internal static ProcessorPower Read() { return ReadActive(MaximumState); }
+
+    internal static ProcessorPower ReadEnergyPreference() { return ReadActive(EnergyPreference); }
+
+    private static ProcessorPower ReadActive(Guid setting)
     {
         IntPtr pointer;
         Check(PowerGetActiveScheme(IntPtr.Zero, out pointer), "Read active power plan");
@@ -32,30 +40,31 @@ internal sealed class ProcessorPower
             throw new InvalidOperationException("Windows returned no active power plan.");
         try
         {
-            return ReadPlan((Guid)Marshal.PtrToStructure(pointer, typeof(Guid)));
+            return ReadPlan((Guid)Marshal.PtrToStructure(pointer, typeof(Guid)), setting);
         }
         finally { LocalFree(pointer); }
     }
 
-    private static ProcessorPower ReadPlan(Guid plan)
+    private static ProcessorPower ReadPlan(Guid plan, Guid setting)
     {
         Guid group = ProcessorGroup;
-        Guid setting = MaximumState;
         uint ac, dc;
         Check(PowerReadACValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, out ac), "Read plugged-in limit");
         Check(PowerReadDCValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, out dc), "Read battery limit");
         if (ac > 100 || dc > 100)
             throw new InvalidOperationException("The active power plan reported a limit outside 0–100%.");
-        return new ProcessorPower(plan, ac, dc);
+        return new ProcessorPower(plan, setting, ac, dc);
     }
 
     internal ProcessorPower Change(uint ac, uint dc)
     {
         if (ac > 100 || dc > 100)
             throw new ArgumentOutOfRangeException("ac", "Processor limits must be between 0 and 100%.");
-        ProcessorPower current = Read();
+        ProcessorPower current = ReadActive(settingId);
         if (current.Plan != Plan || current.Ac != Ac || current.Dc != Dc)
-            throw new InvalidOperationException("The active power plan or its limits changed. Reopen CPU limits and try again.");
+            throw new InvalidOperationException("The active power plan or its limits changed. Reopen the power control and try again.");
+
+        if (ac == Ac && dc == Dc) return current;
 
         bool wroteAc = false;
         bool wroteDc = false;
@@ -72,10 +81,10 @@ internal sealed class ProcessorPower
                 Write(plan, false, dc);
                 wroteDc = true;
             }
-            if (Read().Plan != plan)
+            if (ReadActive(settingId).Plan != plan)
                 throw new InvalidOperationException("The active power plan changed during the update.");
             Check(PowerSetActiveScheme(IntPtr.Zero, ref plan), "Activate updated power plan");
-            ProcessorPower actual = Read();
+            ProcessorPower actual = ReadActive(settingId);
             if (actual.Plan != plan || actual.Ac != ac || actual.Dc != dc)
                 throw new InvalidOperationException("Windows did not confirm both requested limits.");
             return actual;
@@ -92,9 +101,9 @@ internal sealed class ProcessorPower
             {
                 try
                 {
-                    if (Read().Plan == plan)
+                    if (ReadActive(settingId).Plan == plan)
                         Check(PowerSetActiveScheme(IntPtr.Zero, ref plan), "Reactivate original settings");
-                    ProcessorPower restored = ReadPlan(plan);
+                    ProcessorPower restored = ReadPlan(plan, settingId);
                     if (restored.Ac != Ac || restored.Dc != Dc)
                         failures.Add("Windows did not confirm the previous values.");
                 }
@@ -106,7 +115,7 @@ internal sealed class ProcessorPower
         }
     }
 
-    private static void RestoreValue(Guid plan, bool onAc, uint value, List<string> failures)
+    private void RestoreValue(Guid plan, bool onAc, uint value, List<string> failures)
     {
         try { Write(plan, onAc, value); }
         catch (Win32Exception ex) { failures.Add(ex.Message); }
@@ -143,10 +152,10 @@ internal sealed class ProcessorPower
         Check(PowerSetActiveScheme(IntPtr.Zero, ref plan), "Activate power plan");
     }
 
-    private static void Write(Guid plan, bool onAc, uint value)
+    private void Write(Guid plan, bool onAc, uint value)
     {
         Guid group = ProcessorGroup;
-        Guid setting = MaximumState;
+        Guid setting = settingId;
         uint result = onAc
             ? PowerWriteACValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, value)
             : PowerWriteDCValueIndex(IntPtr.Zero, ref plan, ref group, ref setting, value);

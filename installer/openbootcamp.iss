@@ -1,8 +1,8 @@
-﻿; openbootcamp installer (Inno Setup 6.7+). Build: ISCC.exe openbootcamp.iss
+; openbootcamp installer (Inno Setup 6.7+). Build: ISCC.exe openbootcamp.iss
 ; Output: outputs\dist\openbootcamp-setup-<version>.exe
 
 #define AppName "openbootcamp"
-#define AppVersion "0.2.0"
+#define AppVersion "0.3.0"
 #define AppExe "openbootcamp.exe"
 #define Root ".."
 #define Out "..\.."
@@ -20,6 +20,7 @@
 AppId={{6F1B4E2A-0B5C-4D8E-9A7F-2C3D4E5F6A7B}
 AppName={#AppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
 AppPublisher=openbootcamp
 AppPublisherURL=https://github.com/
 DefaultDirName={autopf}\{#AppName}

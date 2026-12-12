@@ -111,6 +111,47 @@ internal sealed partial class ControlPanel
     private static readonly string CpuProfilesPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "T2 Control", "CpuProfiles.xml");
 
+    private static void ShowEnergyPreference(Form owner)
+    {
+        ProcessorPower preference;
+        try { preference = ProcessorPower.ReadEnergyPreference(); }
+        catch (Exception ex)
+        {
+            MessageBox.Show(owner, ex.Message, "Speed Shift EPP", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        using (Form dialog = Theme.NewWindow("Speed Shift EPP", 390, 282))
+        {
+            Place(dialog, new Caption("Active Windows power plan. 0 favors speed, 100 favors efficiency.", 9.5f, Theme.Muted), 18, 12, 354, 28);
+            Place(dialog, new Caption("Plugged in", 10.5f), 18, 52, 240, 24);
+            var acValue = Place(dialog, new Caption("", 10.5f), 310, 52, 62, 24);
+            var ac = Place(dialog, new Slider { Minimum = 0, Maximum = 100, Value = (int)preference.Ac, AccessibleName = "Plugged-in energy preference" }, 18, 78, 354, 28);
+            Place(dialog, new Caption("On battery", 10.5f), 18, 116, 240, 24);
+            var dcValue = Place(dialog, new Caption("", 10.5f), 310, 116, 62, 24);
+            var dc = Place(dialog, new Slider { Minimum = 0, Maximum = 100, Value = (int)preference.Dc, AccessibleName = "Battery energy preference" }, 18, 142, 354, 28);
+            acValue.Text = ac.Value + " %";
+            dcValue.Text = dc.Value + " %";
+            ac.ValueChanged += delegate { acValue.Text = ac.Value + " %"; };
+            dc.ValueChanged += delegate { dcValue.Text = dc.Value + " %"; };
+
+            var apply = Place(dialog, new FlatButton("", "Apply", true), 18, 194, 100, 36);
+            apply.Click += delegate
+            {
+                try
+                {
+                    preference.Change((uint)ac.Value, (uint)dc.Value);
+                    dialog.Close();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(dialog, ex.Message, "Speed Shift EPP", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            };
+            Theme.ShowScaled(dialog, owner);
+        }
+    }
+
     private void ShowFansAndPower()
     {
         using (Form dialog = Theme.NewWindow("Fans and Power — " + FriendlyModel(model), 760, 620))
@@ -148,6 +189,10 @@ internal sealed partial class ControlPanel
             var deleteProfile = Place(dialog, new FlatButton("", "Delete"), L + (LW + 8) / 2, y, (LW - 8) / 2, 36);
             y += 50;
             var applyPower = Place(dialog, new FlatButton("", "Apply Power Limits", true), L, y, LW, 42);
+
+            var energyPreference = Place(dialog, new FlatButton("", "Speed Shift EPP…"), L, y + 52, LW, 36);
+            energyPreference.Enabled = !preview;
+            energyPreference.Click += delegate { ShowEnergyPreference(dialog); };
 
             // ── Fan curves ──
             Place(dialog, new Header("", "Fan Curves"), R, 16, RW, 30);
