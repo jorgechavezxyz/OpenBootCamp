@@ -324,8 +324,6 @@ internal sealed class TouchBarLayout
             float l = strip.Left + (float)(strip.Width * e[i]), r = strip.Left + (float)(strip.Width * e[i + 1]);
             cells[i] = new RectangleF(l, strip.Top, r - l, strip.Height);
         }
-        if (keys.Count > 1 && keys[0].Action == TouchBarActions.Esc)
-            cells[0].Width -= strip.Width * 0.014f;   // esc stands apart from the rest, as on macOS
         return cells;
     }
 
@@ -429,7 +427,7 @@ internal static class TouchBarRenderer
     // Flat key like the stock Touch Bar: one solid gray, lighter while pressed.
     private static readonly Color KeyIdle = Color.FromArgb(66, 66, 69), KeyDown = Color.FromArgb(118, 118, 122);
 
-    private static readonly Color FKeyIdle = Color.FromArgb(92, 92, 96);
+    private static readonly Color FKeyIdle = Color.FromArgb(122, 122, 124);
 
     private static void DrawKey(Graphics g, RectangleF key, float radius, float pressed, bool highlight, float k)
     {
@@ -439,11 +437,12 @@ internal static class TouchBarRenderer
     private static void DrawKey(Graphics g, RectangleF key, float radius, float pressed, bool highlight, float k, Color baseColor)
     {
         Color idle = highlight ? Color.FromArgb(84, 84, 88) : baseColor;
+        Color down = baseColor == KeyIdle ? KeyDown : Color.FromArgb(Math.Min(255, baseColor.R + 50), Math.Min(255, baseColor.G + 50), Math.Min(255, baseColor.B + 50));
         pressed = Math.Max(0, Math.Min(1, pressed));
         Theme.FillRound(g, Color.FromArgb(
-            (int)(idle.R + (KeyDown.R - idle.R) * pressed),
-            (int)(idle.G + (KeyDown.G - idle.G) * pressed),
-            (int)(idle.B + (KeyDown.B - idle.B) * pressed)), key, radius);
+            (int)(idle.R + (down.R - idle.R) * pressed),
+            (int)(idle.G + (down.G - idle.G) * pressed),
+            (int)(idle.B + (down.B - idle.B) * pressed)), key, radius);
     }
 
     // ───────────── Compact slider (Control Strip style) ─────────────
@@ -643,7 +642,7 @@ internal static class TouchBarRenderer
         // F1-F12 and esc: one short word, drawn as large as the key height allows.
         if (!both && String.IsNullOrEmpty(item.Label) && (action == TouchBarActions.Esc || (action >= TouchBarActions.F1 && action <= TouchBarActions.F12)))
         {
-            float px = key.Height * 0.34f;   // one small size for esc and every F key, like macOS
+            float px = key.Height * (action == TouchBarActions.Esc ? 0.46f : 0.34f);   // F keys: small labels, like macOS
             using (var big = new Font("Segoe UI", px, FontStyle.Regular, GraphicsUnit.Pixel))
             {
                 while (px > 8 && TextRenderer.MeasureText(g, text, big, Size.Empty, TextFormatFlags.NoPadding).Width > key.Width - key.Height * 0.4f)
