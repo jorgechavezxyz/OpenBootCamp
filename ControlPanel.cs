@@ -464,6 +464,11 @@ internal sealed partial class ControlPanel : Form
             ToolTipText = "Closes Bootcamp.exe (the Boot Camp tray app) while openbootcamp runs. Turn off if you use it for keyboard backlight or function-key settings." };
         bootcamp.Click += delegate { BlockBootCamp = !bootcamp.Checked; if (BlockBootCamp) CloseConflictingApps(false); };
         menu.Items.Add(bootcamp);
+        bool? wifiOn = PowerClient.WifiRecovery(null);
+        var wifi = new ToolStripMenuItem("Fix Wi-Fi automatically") { Checked = wifiOn == true, Enabled = !preview && wifiOn.HasValue,
+            ToolTipText = wifiOn.HasValue ? "When the Wi-Fi driver stops responding, restart the adapter and show a notification." : "Needs the openbootcamp service." };
+        wifi.Click += delegate { PowerClient.WifiRecovery(!wifi.Checked); };
+        menu.Items.Add(wifi);
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 
@@ -729,6 +734,8 @@ internal sealed partial class ControlPanel : Form
             UpdateCoolingUi();
             return;
         }
+        // A routine fan reading may be in progress: wait for it rather than ignoring the tap.
+        for (int i = 0; i < 50 && readingFans && fanControlStop == null; i++) await Task.Delay(100);
         if (!coolingReady || readingFans)
         {
             fanStatus.Text = coolingSupported ? "Set up cooling before switching fan modes." : "Fan control needs an Intel Mac.";

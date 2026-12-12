@@ -255,6 +255,15 @@ internal sealed class PowerLimitsService : IDisposable
     private string Handle(string line)
     {
         string[] p = line.Trim().Split(' ');
+        if (p[0] == "wifi")
+        {
+            try
+            {
+                if (p.Length == 2) WifiRecovery.Enabled = p[1] == "on";
+                return "wifi " + (WifiRecovery.Enabled ? "on" : "off");
+            }
+            catch (Exception ex) { return "error " + ex.Message.Replace('\n', ' '); }
+        }
         if (p[0] == "charge")
         {
             try
@@ -380,6 +389,19 @@ internal static class PowerClient
         string reply = Raw(set > 0 ? "charge " + set : "charge");
         if (reply.StartsWith("charge ", StringComparison.Ordinal)) return Int32.Parse(reply.Substring(7), CultureInfo.InvariantCulture);
         throw new InvalidOperationException(reply.StartsWith("error ", StringComparison.Ordinal) ? reply.Substring(6) : reply);
+    }
+
+    // Automatic Wi-Fi recovery switch (kept by the service). null = service unavailable.
+    internal static bool? WifiRecovery(bool? set)
+    {
+        try
+        {
+            string reply = Raw(set.HasValue ? (set.Value ? "wifi on" : "wifi off") : "wifi");
+            if (reply == "wifi on") return true;
+            if (reply == "wifi off") return false;
+        }
+        catch (Exception) { }
+        return null;
     }
 
     // Older services send no rated-power field.

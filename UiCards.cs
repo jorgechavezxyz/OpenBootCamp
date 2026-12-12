@@ -222,3 +222,42 @@ internal sealed partial class ControlPanel
         return s.ToString();
     }
 }
+
+internal sealed partial class ControlPanel
+{
+    // Shows a notification when the service has restarted a failed Wi-Fi adapter.
+    private void ListenForWifiRecovery()
+    {
+        var thread = new System.Threading.Thread(() =>
+        {
+            System.Threading.EventWaitHandle recovered = null;
+            while (!quitting)
+            {
+                if (recovered == null)
+                {
+                    // The service creates the event; it may start after the app.
+                    if (!System.Threading.EventWaitHandle.TryOpenExisting(WifiRecovery.RecoveredName,
+                            System.Security.AccessControl.EventWaitHandleRights.Synchronize, out recovered))
+                    { System.Threading.Thread.Sleep(30000); continue; }
+                }
+                if (!recovered.WaitOne(60000)) continue;
+                string[] result;
+                try { result = System.IO.File.ReadAllText(WifiRecovery.ResultPath).Split('\n'); }
+                catch (Exception) { continue; }
+                bool ok = result[0] == "ok";
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (trayIcon != null)
+                            trayIcon.ShowBalloonTip(10000, ok ? "Wi-Fi fixed" : "Wi-Fi problem",
+                                "The Wi-Fi driver stopped responding (driver timeout). " + (result.Length > 1 ? result[1] : ""),
+                                ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                    });
+                }
+                catch (InvalidOperationException) { return; }   // window closed
+            }
+        }) { IsBackground = true, Name = "Wi-Fi recovery notices" };
+        thread.Start();
+    }
+}

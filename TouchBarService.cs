@@ -35,7 +35,7 @@ internal sealed class TouchBarService : ServiceBase
     {
         // SYSTEM full access; signed-in users may signal and wait (medium integrity label).
         var security = new EventWaitHandleSecurity();
-        security.SetSecurityDescriptorSddlForm("D:(A;;GA;;;SY)(A;;0x100002;;;AU)S:(ML;;NW;;;ME)");
+        security.SetSecurityDescriptorSddlForm("D:(A;;GA;;;SY)(A;;0x100002;;;AU)");
         bool created;
         return new EventWaitHandle(false, manual ? EventResetMode.ManualReset : EventResetMode.AutoReset, name, out created, security);
     }
@@ -58,6 +58,7 @@ internal sealed class TouchBarService : ServiceBase
 
     private TouchBarHost host;
     private PowerLimitsService powerLimits;
+    private WifiRecovery wifi;
 
     protected override bool OnPowerEvent(PowerBroadcastStatus status)
     {
@@ -76,6 +77,8 @@ internal sealed class TouchBarService : ServiceBase
                         try { p.Reapply(); } catch (Exception ex) { TouchBarLog.Write("Resume reapply: " + ex.Message); }
                     }
                 });
+            WifiRecovery w = wifi;
+            if (w != null) ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(15000)) w.CheckDevice(); });
         }
         return true;
     }
@@ -88,6 +91,8 @@ internal sealed class TouchBarService : ServiceBase
         catch (Exception) { }
         try { powerLimits = PowerLimitsService.Start(); }
         catch (Exception ex) { TouchBarLog.Write("Power limits unavailable: " + ex.Message); }
+        try { wifi = WifiRecovery.Start(); }
+        catch (Exception ex) { TouchBarLog.Write("Wi-Fi recovery unavailable: " + ex.Message); }
         try { wanted = GlobalEvent(WantedName, false); released = GlobalEvent(ReleasedName, true); released.Set(); }
         catch (Exception ex) { TouchBarLog.Write("Handover events unavailable: " + ex.Message); }
         var waits = wanted != null ? new WaitHandle[] { stop, wanted } : new WaitHandle[] { stop };
@@ -118,6 +123,7 @@ internal sealed class TouchBarService : ServiceBase
         if (released != null) { released.Set(); released.Dispose(); }
         if (wanted != null) wanted.Dispose();
         if (powerLimits != null) powerLimits.Dispose();
+        if (wifi != null) wifi.Dispose();
     }
 
     private static bool UserOwnsTouchBar()

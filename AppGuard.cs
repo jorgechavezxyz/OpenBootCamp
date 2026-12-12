@@ -23,6 +23,7 @@ internal sealed partial class ControlPanel
         guardProc = GuardForeground;
         guardHook = SetWinEventHook(3 /* EVENT_SYSTEM_FOREGROUND */, 3, IntPtr.Zero, guardProc, 0, 0, 0 /* out of context */);
         CloseConflictingApps(true);   // Macs Fan Control already open when openbootcamp starts
+        ListenForWifiRecovery();
     }
 
     private void GuardForeground(IntPtr hook, uint e, IntPtr window, int obj, int child, uint thread, uint time)
