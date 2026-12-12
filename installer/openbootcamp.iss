@@ -57,8 +57,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "appledrivers"; Description: "Install missing Apple hardware drivers (Wi-Fi, keyboard, trackpad, audio, camera...) from Apple, and a precision touchpad driver on pre-2018 MacBooks"
 Name: "touchbar"; Description: "Set up the Touch Bar with Windows' built-in drivers (custom layouts, Fn keys, lock screen)"
 Name: "pawnio"; Description: "Install PawnIO (signed driver for fan control and CPU power limits)"
-Name: "mfc"; Description: "Install the Macs Fan Control SMC driver (fan control without admin, battery charge limit)"; Flags: unchecked
-Name: "mfc\driveronly"; Description: "Keep only the driver and remove the Macs Fan Control app (prevents accidental updates)"
+Name: "mfc"; Description: "Install the fan control driver (enables fan control without admin and the battery charge limit)"
 Name: "startup"; Description: "Start openbootcamp in the tray when I sign in"
 
 [Registry]
@@ -252,6 +251,7 @@ begin
       RunOrWarn(ExpandConstant('{tmp}\PawnIO_setup.exe'), '', 'The PawnIO installer', SW_SHOW);
     if WizardIsTaskSelected('mfc') and FileExists(ExpandConstant('{tmp}\macsfancontrol_setup.exe')) then
     begin
+      WizardForm.StatusLabel.Caption := 'Installing the fan control driver...';
       // A loaded driver can't be replaced; stop it first.
       Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
       RemoveOtherMfcVersion;
@@ -262,7 +262,7 @@ begin
         '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ExpandConstant('{tmp}\install-mfc-hidden.ps1') +
         '" -Setup "' + ExpandConstant('{tmp}\macsfancontrol_setup.exe') + '"', 'The Macs Fan Control installer', SW_HIDE);
       HideMacsFanControl;
-      if WizardIsTaskSelected('mfc\driveronly') then KeepDriverOnly;
+      KeepDriverOnly;
     end;
   end;
 end;
@@ -285,7 +285,7 @@ begin
       DelTree(ExpandConstant('{app}\driver'), True, True, True);
     end;
     Uninstaller := ExpandConstant('{commonpf32}\Macs Fan Control\unins000.exe');
-    if FileExists(Uninstaller) and (MsgBox('Also remove Macs Fan Control? openbootcamp installed it only to set the battery charge limit.',
+    if FileExists(Uninstaller) and (MsgBox('Also remove Macs Fan Control?',
       mbConfirmation, MB_YESNO) = IDYES) then
     begin
       Exec(ExpandConstant('{sys}\sc.exe'), 'stop AppleSMC', '', SW_HIDE, ewWaitUntilTerminated, Code);
