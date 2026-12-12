@@ -16,12 +16,13 @@ openbootcamp can't change **BD PROCHOT** by itself: the driver it uses for CPU p
    - Zip SHA-256: `7B5E1A650A845CDAB200BD6A7766D8F56AE458F633A6F2F3DF5A9EC72847098A`
 2. Save the zip to your **Desktop** (Downloads works too). You don't need to unzip, rename or run it, and don't change any ThrottleStop settings.
 3. In openbootcamp, open **Fans and Power → ThrottleStop add-on… → Set up…** and approve the administrator prompt.
-4. openbootcamp copies ThrottleStop into its own folder (`Program Files\openbootcamp\throttlestop`), starts it minimized at every sign-in, and offers to move your download to the Recycle Bin.
+4. openbootcamp copies ThrottleStop into its own folder (`Program Files\openbootcamp\throttlestop`), starts it hidden at every sign-in (on a private desktop: no window, no tray icon), and offers to move your download to the Recycle Bin.
 5. Tick **Turn off BD PROCHOT** and choose **Apply**.
 
 ## Good to know
 
-- Each time it starts, openbootcamp rewrites ThrottleStop's settings from its template. Changes made in ThrottleStop's own window don't last.
+- ThrottleStop runs hidden, so its own window can't be opened. Each time it starts, openbootcamp rewrites its settings from the template.
+- Tested on a MacBook Pro 15,2: with the add-on running, every readable CPU power register and every Windows power-plan setting stayed exactly as openbootcamp set them.
 - Close any other copy of ThrottleStop: two copies would fight over the same settings.
 - Windows can block ThrottleStop's driver when **Memory integrity** (Core isolation) is on. The add-on then shows "isn't running".
 - **Remove** (or uninstalling openbootcamp) stops ThrottleStop and deletes the copy, its settings and the sign-in task. Restart afterwards to get BD PROCHOT back on.

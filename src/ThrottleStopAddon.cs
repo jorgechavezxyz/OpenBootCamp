@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -22,6 +23,7 @@ internal static class ThrottleStopAddon
     internal const string DocsUrl = Probes.Repo + "/blob/main/docs/THROTTLESTOP.md";
     internal const string DownloadUrl = "https://www.techpowerup.com/download/techpowerup-throttlestop/";
     private const long MaxFile = 16L << 20;
+    private const long ZipSize = 1797702, ExeSize = 4040192;   // exact sizes of the pinned files: skip hashing anything else
     private const string TaskName = @"openbootcamp\ThrottleStop";
     private const string KeyPath = @"SOFTWARE\openbootcamp\ThrottleStop";
 
@@ -47,7 +49,7 @@ internal static class ThrottleStopAddon
         }
     }
 
-    // Our copy is running, or (for the conflict warning) a copy from somewhere else is.
+    // Our copy is running; otherCopy: a ThrottleStop from anywhere else is (two copies fight).
     internal static bool Running(out bool otherCopy)
     {
         otherCopy = false;
@@ -55,13 +57,26 @@ internal static class ThrottleStopAddon
         foreach (Process p in Process.GetProcessesByName("ThrottleStop"))
             using (p)
             {
-                string path = null;
-                try { path = p.MainModule.FileName; } catch (Exception) { }
-                // An elevated process hides its path from a normal one: count it as ours if ours is installed.
-                if (path == null ? Installed : String.Equals(path, ExePath, StringComparison.OrdinalIgnoreCase)) ours = true;
+                if (IsOurs(p)) ours = true;
                 else otherCopy = true;
             }
         return ours;
+    }
+
+    // Compares the process's image path. QueryFullProcessImageName works on elevated processes
+    // from a normal one (Process.MainModule does not).
+    private static bool IsOurs(Process p)
+    {
+        IntPtr h = OpenProcess(0x1000, false, p.Id);   // PROCESS_QUERY_LIMITED_INFORMATION
+        if (h == IntPtr.Zero) return false;
+        try
+        {
+            var path = new StringBuilder(1024);
+            int size = path.Capacity;
+            return QueryFullProcessImageName(h, 0, path, ref size)
+                && String.Equals(path.ToString(), ExePath, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { CloseHandle(h); }
     }
 
     // ── Finding and checking the user's download ──
@@ -107,7 +122,10 @@ internal static class ThrottleStopAddon
             foreach (string f in files)
             {
                 string ext = Path.GetExtension(f).ToLowerInvariant();
-                if ((ext == ".zip" || ext == ".exe") && Identify(f) != null) return f;
+                if (ext != ".zip" && ext != ".exe") continue;
+                long size;
+                try { size = new FileInfo(f).Length; } catch (Exception) { continue; }
+                if ((size == ZipSize || size == ExeSize) && Identify(f) != null) return f;
             }
         }
         return null;
@@ -332,6 +350,8 @@ internal static class ThrottleStopAddon
         File.WriteAllText(IniPath, BuildIni(BdProchotOff, Path.Combine(Folder, "Logs")), Encoding.ASCII);
     }
 
+    // Starts our copy on a private desktop: its window never appears on the user's desktop, takes
+    // no focus, and has no tray icon (the notification area exists only on the user's desktop).
     private static void Start()
     {
         if (!Installed) return;
@@ -339,41 +359,53 @@ internal static class ThrottleStopAddon
         if (Running(out other)) return;
         if (Identify(ExePath) != "exe") throw new InvalidOperationException("The ThrottleStop copy in openbootcamp's folder was changed. Remove the add-on and set it up again.");
         WriteIni();
-        using (Process p = Process.Start(new ProcessStartInfo(ExePath) { WorkingDirectory = Folder, UseShellExecute = false }))
+        IntPtr desktop = CreateDesktop(DesktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000 /* GENERIC_ALL */, IntPtr.Zero);
+        if (desktop == IntPtr.Zero) throw new InvalidOperationException("Could not create ThrottleStop's hidden desktop (" + Marshal.GetLastWin32Error() + ").");
+        try
         {
-            // ThrottleStop ignores the minimized start request and shows its window late:
-            // keep minimizing it until it has stayed minimized for a couple of seconds.
-            int settled = 0;
-            for (int i = 0; i < 60 && settled < 4 && !p.HasExited; i++)
-            {
-                System.Threading.Thread.Sleep(500);
-                p.Refresh();
-                IntPtr w = p.MainWindowHandle;
-                if (w == IntPtr.Zero) continue;
-                if (IsIconic(w)) settled++;
-                else { settled = 0; ShowWindow(w, 6); }
-            }
+            var si = new STARTUPINFO { cb = Marshal.SizeOf(typeof(STARTUPINFO)), lpDesktop = @"WinSta0\" + DesktopName };
+            PROCESS_INFORMATION pi;
+            if (!CreateProcess(ExePath, null, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, Folder, ref si, out pi))
+                throw new InvalidOperationException("Could not start ThrottleStop (" + Marshal.GetLastWin32Error() + ").");
+            // The desktop lives as long as ThrottleStop uses it; wait until it has, then drop our handle.
+            WaitForInputIdle(pi.hProcess, 15000);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
         }
+        finally { CloseDesktop(desktop); }
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr window, int command);
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool IsIconic(IntPtr window);
-
-    // Closes our copy (ThrottleStop saves its file on exit, so the next start rewrites it).
+    // Ends our copy. It has no visible window to close, and its settings file is rewritten on every start.
     private static void Stop()
     {
         foreach (Process p in Process.GetProcessesByName("ThrottleStop"))
             using (p)
-            {
-                string path = null;
-                try { path = p.MainModule.FileName; } catch (Exception) { }
-                if (!String.Equals(path, ExePath, StringComparison.OrdinalIgnoreCase)) continue;
-                try { p.CloseMainWindow(); } catch (Exception) { }
-                if (!p.WaitForExit(8000)) { try { p.Kill(); p.WaitForExit(3000); } catch (Exception) { } }
-            }
+                if (IsOurs(p))
+                    try { p.Kill(); p.WaitForExit(5000); } catch (Exception) { }
     }
+
+    private const string DesktopName = "openbootcamp.ThrottleStop";
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFO
+    {
+        public int cb; public string lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcess(string app, string commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inherit,
+        uint flags, IntPtr environment, string directory, ref STARTUPINFO startup, out PROCESS_INFORMATION info);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, uint flags, uint access, IntPtr attributes);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll")] private static extern uint WaitForInputIdle(IntPtr process, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
 
     private static void Schtasks(string arguments, bool ignoreFailure = false)
     {
