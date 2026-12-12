@@ -77,7 +77,7 @@ openbootcamp is a small tray app plus a background service (`T2TouchBar`), so da
 - **Restart in macOS** — writes `efi-boot-next` to Apple's NVRAM variables, byte-for-byte what Boot Camp writes.
 - **Wi-Fi** — watches the Wi-Fi driver's own event log entries, restarts the adapter through WMI and checks that it comes back.
 
-More detail is in [ROADMAP.md](ROADMAP.md) and [TESTING.md](TESTING.md).
+More detail is in [ROADMAP.md](docs/ROADMAP.md) and [TESTING.md](docs/TESTING.md).
 
 ## Install
 
