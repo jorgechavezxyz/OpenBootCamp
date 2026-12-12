@@ -31,7 +31,7 @@ internal sealed partial class ControlPanel : Form
     {
         new uint[] { 60, 50 }, new uint[] { 99, 99 }, new uint[] { 100, 99 }, new uint[] { 100, 100 }
     };
-    private static readonly string[] FanModeNames = { "Auto", "Boost", "Curve" };
+    private static readonly string[] FanModeNames = { "Auto", "Max", "Curve" };
     private static readonly string[] TouchBarLevels = { "Off", "Dim", "Full" };
 
     private readonly string manufacturer = ReadRegistry(@"HARDWARE\DESCRIPTION\System\BIOS", "SystemManufacturer");
@@ -1006,7 +1006,7 @@ internal sealed partial class ControlPanel : Form
             if (IsDisposed) return;
             int mode = resumeFanMode;
             resumeFanMode = -1;
-            if (mode == 2 && fanControlStop == null && !readingFans && coolingReady)
+            if ((mode == 1 || mode == 2) && fanControlStop == null && !readingFans && coolingReady)
                 await SelectFanMode(mode);
             if (!IsDisposed) await RefreshTdp();
         }

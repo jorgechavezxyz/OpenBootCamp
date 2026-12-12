@@ -149,6 +149,13 @@ internal static partial class CoolingHardware
             targets[fan] = (float)maximum;
         }
 
+        // Max: hold every fan at its maximum until stopped (a flat 100 % curve, same safety checks).
+        bool max = curves == null;
+        if (max)
+        {
+            curves = new int[count][];
+            for (int fan = 0; fan < count; fan++) { curves[fan] = new int[CurveTemperatures.Length]; for (int i = 0; i < curves[fan].Length; i++) curves[fan][i] = 100; }
+        }
         Func<int, int[]> curveFor = fan => curves[Math.Min(fan, curves.Length - 1)];   // extra fans follow the last curve
         if (curves != null)
         {
@@ -159,6 +166,8 @@ internal static partial class CoolingHardware
         }
 
         int touched = 0;
+        var lowReadings = new int[count];   // a stopped fan needs a few seconds to spin up
+        var started = System.Diagnostics.Stopwatch.StartNew();
         Exception failure = null;
         var restoreFailures = new List<string>();
         try
@@ -173,10 +182,7 @@ internal static partial class CoolingHardware
                 WaitForFanTarget(handle, fan, forceBits, targets[fan], stop);
             }
             progress("Targets confirmed: " + Rpm(targets) + ".");
-            if (curves == null)
-                stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(BoostSeconds));
-            else
-                while (!stop.WaitHandle.WaitOne(2000))
+            while (!stop.WaitHandle.WaitOne(2000))
                 {
                     double temperature = GetCurveTemperature(handle);
                     var actual = new double[count];
@@ -186,7 +192,8 @@ internal static partial class CoolingHardware
                         if (ModeOf(handle, fan, forceBits) != 1)
                             throw new IOException("The SMC exited manual mode for fan " + (fan + 1) + ".");
                         actual[fan] = ReadSpeed(handle, key + "Ac");
-                        if (actual[fan] < minimums[fan] / 2)
+                        lowReadings[fan] = actual[fan] < minimums[fan] / 2 ? lowReadings[fan] + 1 : 0;
+                        if (started.Elapsed.TotalSeconds > 15 && lowReadings[fan] >= 3)
                             throw new IOException("Fan " + (fan + 1) + " fell below half its minimum RPM.");
                         float target = CurveTarget(curveFor(fan), temperature, minimums[fan], maximums[fan], automaticTargets[fan]);
                         if (Math.Abs(ReadSpeed(handle, key + "Tg") - target) > 1)
@@ -198,7 +205,7 @@ internal static partial class CoolingHardware
                         targets[fan] = target;
                     }
                     progress("CPU " + temperature.ToString("N1") + " °C · " + (count == 1 ? "Fan " : "Fans ") + Rpm(actual) + "."
-                        + Environment.NewLine + "Curve target" + (count == 1 ? " " : "s ") + Rpm(targets) + ".");
+                        + Environment.NewLine + (max ? "Max speed" : "Curve target" + (count == 1 ? " " : "s ")) + (max ? "" : Rpm(targets)) + (max ? " until you switch modes." : "."));
                 }
         }
         catch (OperationCanceledException) { }
