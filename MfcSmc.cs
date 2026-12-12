@@ -83,7 +83,13 @@ internal static class MfcSmc
     {
         if (length == 1) return "ui8 ";
         if (length == 4) return "flt ";
-        if (length == 2) return key.StartsWith("T", StringComparison.Ordinal) ? "sp78" : "ui16";
+        if (length == 2)
+        {
+            if (key.StartsWith("T", StringComparison.Ordinal)) return "sp78";
+            // Older Macs store fan speeds as fpe2 (RPM × 4, big-endian).
+            if (key.Length == 4 && key[0] == 'F' && Char.IsDigit(key[1]) && "Ac Mn Mx Tg Sf".Contains(key.Substring(2))) return "fpe2";
+            return "ui16";
+        }
         return "????";
     }
 

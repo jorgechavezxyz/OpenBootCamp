@@ -210,8 +210,7 @@ internal sealed partial class ControlPanel : Form
     private ControlPanel(bool preview)
     {
         this.preview = preview;
-        coolingSupported = String.Equals(manufacturer, "Apple Inc.", StringComparison.OrdinalIgnoreCase)
-            && String.Equals(model, "MacBookPro15,2", StringComparison.OrdinalIgnoreCase);
+        coolingSupported = String.Equals(manufacturer, "Apple Inc.", StringComparison.OrdinalIgnoreCase);   // every Intel Mac
         Text = "openbootcamp — " + FriendlyModel(model);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
         FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -334,7 +333,7 @@ internal sealed partial class ControlPanel : Form
         cy += 54 + 12;
         cpuHeader = Place(perf, new Header("", "CPU power") { DetailSize = 8.5f, Font = Theme.F("Segoe UI", 9.5f) }, P, cy, IW, 22);
         cy += 24;
-        cpuSlider = Place(perf, new Slider { Minimum = PowerPresets.MinWatts, Maximum = 64, Value = 28, AccessibleName = "Sustained CPU power limit" }, P - 4, cy, IW - 46, 26);
+        cpuSlider = Place(perf, new Slider { Minimum = PowerPresets.MinWatts, Maximum = PowerPresets.MaxSustained, Value = PowerPresets.Limits[1][0], AccessibleName = "Sustained CPU power limit" }, P - 4, cy, IW - 46, 26);
         cpuValue = Place(perf, new Caption("—", 10f), P + IW - 46, cy - 2, 46, 30);
         cpuValue.TextAlign = ContentAlignment.MiddleRight;
         cpuSlider.ValueChanged += delegate { cpuValue.Text = cpuSlider.Value + " W"; };
@@ -385,6 +384,15 @@ internal sealed partial class ControlPanel : Form
         touchSetup = Place(touch, SmallButton("", "Set up"), P + (IW + 6) / 2, cy, (IW - 6) / 2, 32);
         touchSetup.Enabled = !preview;
         touchSetup.Click += async delegate { await TouchBarSetupClicked(); };
+        MacModel mac = MacModels.Current;
+        bool knownModel = mac.Fans >= 0;
+        if (knownModel && !mac.TouchBar)
+        {
+            customize.Unavailable = touchSetup.Unavailable = "This Mac has no Touch Bar.";
+            touchSlider.Enabled = false;
+        }
+        else if (knownModel && !mac.T2)
+            touchSetup.Unavailable = "Custom Touch Bar layouts need a 2018 or later MacBook Pro (T2 chip). This Mac's Touch Bar uses the older T1 chip.";
         cy += 32;
         y = EndCard(touch, cy);
 
@@ -396,7 +404,7 @@ internal sealed partial class ControlPanel : Form
         batteryDetail = Place(battery, new Caption("Reading battery health…", 8.5f, Theme.Muted), P, cy, IW - 128, 32);
         var limit = Place(battery, SmallButton("", "Charge limit"), P + IW - 122, cy, 122, 30);
         limit.Enabled = !preview;
-        if (!coolingSupported) limit.Unavailable = "The charge limit is supported on the MacBook Pro 15,2 (2018–2019 13-inch) only.";
+        if (!coolingSupported || !MacModels.Current.Laptop) limit.Unavailable = "The charge limit is for Mac laptops (it holds the battery below full).";
         else if (!ChargeLimit.DriverInstalled())
             limit.Unavailable = "Needs the Apple SMC driver from Macs Fan Control 1.5.16. Re-run the openbootcamp installer and tick \"Macs Fan Control\" to add it.";
         limit.Click += async delegate
@@ -472,6 +480,7 @@ internal sealed partial class ControlPanel : Form
     private async Task UpdateTouchBarStatus()
     {
         if (preview) { touchHeader.SetDetail("Preview"); return; }
+        if (MacModels.Current.Fans >= 0 && !MacModels.Current.TouchBar) { touchHeader.SetDetail("Not on this Mac"); return; }
         string path = null;
         try { path = await Task.Run(() => TouchBarDisplay.Find()); }
         catch (Exception ex) { Trace.WriteLine("Touch Bar discovery: " + ex.Message); }
@@ -611,10 +620,12 @@ internal sealed partial class ControlPanel : Form
         if (lastCoolingReading != null)
         {
             double[] s = lastCoolingReading.Speeds;
-            fanHeader.SetDetail(s[0].ToString("N0") + "  ·  " + s[1].ToString("N0") + " RPM");
+            fanHeader.SetDetail(String.Join("  ·  ", Array.ConvertAll(s, v => v.ToString("N0"))) + " RPM");
+            string average = (s.Length == 0 ? 0 : System.Linq.Enumerable.Average(s)).ToString("N0") + " RPM";
+            string fans = s.Length == 1 ? "Fan: " : "Fans: ";
             powerHeader.SetDetail(lastCoolingReading.Temperature.HasValue
-                ? "CPU: " + lastCoolingReading.Temperature.Value.ToString("N0") + " °C     Fans: " + ((s[0] + s[1]) / 2).ToString("N0") + " RPM"
-                : "Fans: " + ((s[0] + s[1]) / 2).ToString("N0") + " RPM");
+                ? "CPU: " + lastCoolingReading.Temperature.Value.ToString("N0") + " °C     " + fans + average
+                : fans + average);
         }
         else
         {
@@ -622,7 +633,7 @@ internal sealed partial class ControlPanel : Form
             powerHeader.SetDetail("CPU: — °C");
         }
         if (String.IsNullOrEmpty(fanStatus.Text))
-            fanStatus.Text = !coolingSupported ? "Fan control requires a MacBookPro15,2."
+            fanStatus.Text = !coolingSupported ? "Fan control needs an Intel Mac."
                 : coolingReady ? "Reading fans." : "Set up cooling to read and control the fans.";
     }
 
@@ -720,7 +731,7 @@ internal sealed partial class ControlPanel : Form
         }
         if (!coolingReady || readingFans)
         {
-            fanStatus.Text = coolingSupported ? "Set up cooling before switching fan modes." : "Fan control requires a MacBookPro15,2.";
+            fanStatus.Text = coolingSupported ? "Set up cooling before switching fan modes." : "Fan control needs an Intel Mac.";
             return;
         }
         await RunFanControl(mode == 2);

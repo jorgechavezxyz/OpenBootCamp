@@ -155,6 +155,16 @@ internal sealed partial class ControlPanel
             var fan1 = Place(dialog, new FanCurveChart("Fan 1 Profile, % / °C", draft[0], Theme.Accent), R, 54, RW, 236);
             var fan2 = Place(dialog, new FanCurveChart("Fan 2 Profile, % / °C", draft[1], Theme.Red), R, 300, RW, 236);
             var link = Place(dialog, new Check("Same curve for both fans"), R, 538, RW, 26);
+            int fanCount = CoolingHardware.KnownFans > 0 ? CoolingHardware.KnownFans : MacModels.Current.Fans;
+            if (fanCount == 1)
+            {
+                // One fan: one curve, full height. The second curve mirrors it (the worker takes two).
+                fan1.Text = fan1.AccessibleName = "Fan Profile, % / °C";
+                fan1.Height = 538 - 54 - 10;
+                fan2.Visible = link.Visible = false;
+                link.Checked = true;
+            }
+            else if (fanCount > 2) link.Text = "Same curve for all fans";
 
             var defaults = Place(dialog, new FlatButton("", "Factory Defaults"), L, 566, LW, 40);
             var status = Place(dialog, new Caption("", 9.5f, Theme.Muted), R, 570, RW - 250, 36);

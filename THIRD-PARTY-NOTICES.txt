@@ -81,3 +81,7 @@ see tools\7-Zip-License.txt. Source: https://www.7-zip.org/. Used to unpack Appl
 
 Boot Camp drivers are not included. They are downloaded from Apple's servers at install time,
 only for this Mac, and remain subject to Apple's Boot Camp software license.
+
+mac-precision-touchpad by imbushuo (MIT license), https://github.com/imbushuo/mac-precision-touchpad.
+Not included: release 2105-3979 (Microsoft-signed) is downloaded at install time, verified by SHA-256,
+and installed only on pre-2018 Macs whose trackpad it supports.

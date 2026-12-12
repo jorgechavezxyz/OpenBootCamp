@@ -54,7 +54,7 @@ Source: "7zip\License.txt"; DestDir: "{app}\tools"; DestName: "7-Zip-License.txt
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 
 [Tasks]
-Name: "appledrivers"; Description: "Install missing Apple hardware drivers (Wi-Fi, keyboard, trackpad, audio, camera...). Downloads from Apple only if something is missing"
+Name: "appledrivers"; Description: "Install missing Apple hardware drivers (Wi-Fi, keyboard, trackpad, audio, camera...) from Apple, and a precision touchpad driver on pre-2018 MacBooks"
 Name: "touchbar"; Description: "Set up the Touch Bar with Windows' built-in drivers (custom layouts, Fn keys, lock screen)"
 Name: "pawnio"; Description: "Install PawnIO (signed driver for fan control and CPU power limits)"
 Name: "mfc"; Description: "Install the Macs Fan Control SMC driver (fan control without admin, battery charge limit)"; Flags: unchecked

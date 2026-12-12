@@ -29,8 +29,11 @@ internal sealed class PowerState
 internal static class PowerPresets
 {
     internal static readonly string[] Names = { "Quiet", "Balanced", "Turbo" };
-    internal static readonly int[][] Limits = { new[] { 12, 20 }, new[] { 28, 40 }, new[] { 45, 64 } };
-    internal const int MinWatts = 5, MaxWatts = 90;
+    // Per model (MacModels): a 13-inch MacBook Pro gets 12/20, 28/40, 45/64 W; a 16-inch 25/45, 45/90, 65/107 W...
+    internal static int[][] Limits { get { return MacModels.Power.Presets; } }
+    internal const int MinWatts = 5;
+    internal static int MaxWatts { get { return MacModels.Power.MaxPl2; } }
+    internal static int MaxSustained { get { return MacModels.Power.MaxPl1; } }
 
     internal static int Match(PowerState s)
     {
@@ -158,6 +161,7 @@ internal sealed class PowerLimitsService : IDisposable
             s.Pl1 = (v & 0x7FFF) * powerUnit;
             s.Pl2 = ((v >> 32) & 0x7FFF) * powerUnit;
             s.OriginalPl1 = (original & 0x7FFF) * powerUnit;
+            if (MacModels.FirmwareTdp <= 0) MacModels.FirmwareTdp = s.OriginalPl1;
             s.OriginalPl2 = ((original >> 32) & 0x7FFF) * powerUnit;
             s.Available = true;
         }
@@ -290,8 +294,8 @@ internal sealed class PowerLimitsService : IDisposable
     // Rejects NaN/infinity too: NaN slips through plain comparisons and would write 0 W limits.
     private static bool ValidLimits(double a, double b)
     {
-        return !Double.IsNaN(a) && !Double.IsNaN(b) && a >= PowerPresets.MinWatts && a <= PowerPresets.MaxWatts
-            && b >= a && b <= PowerPresets.MaxWatts * 1.5;
+        return !Double.IsNaN(a) && !Double.IsNaN(b) && a >= PowerPresets.MinWatts && a <= PowerPresets.MaxSustained
+            && b >= a && b <= PowerPresets.MaxWatts;
     }
 
     private void LoadSettings()

@@ -74,17 +74,14 @@ internal static partial class CoolingHardware
     {
         using (var handle = OpenCoolingSession())
         {
-            if (ReadNumber(handle, "FNum") != 2)
-                throw new InvalidOperationException("The SMC did not report the two fans expected on the reference Mac.");
-
-            var speeds = new[] { ReadSpeed(handle, "F0Ac"), ReadSpeed(handle, "F1Ac") };
-            string[] keys = { "TCXC", "TCOF", "TC0D" };
-            string[] labels = { "CPU PECI", "CPU die", "CPU die" };
-            for (int i = 0; i < keys.Length; i++)
+            int count = FanCount(handle);
+            var speeds = new double[count];
+            for (int fan = 0; fan < count; fan++) speeds[fan] = ReadSpeed(handle, "F" + fan + "Ac");
+            foreach (string key in CpuSensors)
             {
-                double? temperature = ReadTemperature(handle, keys[i]);
+                double? temperature = ReadTemperature(handle, key);
                 if (temperature.HasValue)
-                    return new CoolingReading(speeds, temperature, labels[i] + " (" + keys[i] + ")");
+                    return new CoolingReading(speeds, temperature, "CPU (" + key + ")");
             }
             return new CoolingReading(speeds, null, null);
         }
@@ -94,14 +91,15 @@ internal static partial class CoolingHardware
     {
         using (var handle = OpenCoolingSession())
         {
-            if (ReadNumber(handle, "FNum") != 2)
-                throw new InvalidOperationException("The SMC did not report the two expected fans.");
-
+            int count = FanCount(handle);
+            bool forceBits = UsesForceBits(handle);
             var report = new StringBuilder();
-            for (int fan = 0; fan < 2; fan++)
+            for (int fan = 0; fan < count; fan++)
             {
                 string key = "F" + fan;
-                double? mode = TryFanValue(handle, key + "Md");
+                double? mode;
+                try { mode = ModeOf(handle, fan, forceBits); }
+                catch (InvalidOperationException) { mode = null; }
                 string name = mode == 0 ? "Automatic" : mode == 1 ? "Manual"
                     : mode.HasValue ? "Unrecognized (" + mode.Value + ")" : "Unavailable";
                 report.AppendLine("Fan " + (fan + 1) + " · " + name);
@@ -131,6 +129,8 @@ internal static partial class CoolingHardware
         // Preferred: the signed Apple SMC driver from Macs Fan Control (no administrator rights).
         SafeFileHandle mfc = MfcSmc.Open();
         if (mfc != null) return new Smc(mfc, true);
+        if (!MacModels.Current.T2)
+            throw new InvalidOperationException("Fan control on this Mac needs the Apple SMC driver from Macs Fan Control. Re-run the openbootcamp installer and tick it.");
         byte[] module = FindModule();
         if (module == null)
             throw new InvalidOperationException("Set up cooling to download the signed Apple T2 module.");

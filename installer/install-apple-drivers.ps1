@@ -12,9 +12,14 @@ param(
     [string] $Source,             # an already-extracted Boot Camp folder (offline / no Wi-Fi)
     [switch] $All,                # also update devices that work with a generic driver
     [switch] $DryRun,             # download and match, but install nothing
-    [switch] $Keep                # keep the download and extracted files
+    [switch] $Keep,               # keep the download and extracted files
+    [switch] $NoPrecisionTouchpad # skip the precision touchpad driver for pre-2018 Macs
 )
 $ErrorActionPreference = 'Stop'
+$PrecisionUrl = 'https://github.com/imbushuo/mac-precision-touchpad/releases/download/2105-3979/Drivers-amd64-ReleaseMSSigned.zip'
+$PrecisionHash = 'CEA0449AA773DBBB70ABDFC787BE99335DABBD2719588CEBBB8806F397B4FAD2'
+# T2 Macs: Apple's own Boot Camp driver is already a precision touchpad.
+$T2Models = 'MacBookPro15,1 MacBookPro15,2 MacBookPro15,3 MacBookPro15,4 MacBookPro16,1 MacBookPro16,2 MacBookPro16,3 MacBookPro16,4 MacBookAir8,1 MacBookAir8,2 MacBookAir9,1 Macmini8,1 iMac20,1 iMac20,2 iMacPro1,1 MacPro7,1' -split ' '
 $Catalog = 'https://swscan.apple.com/content/catalogs/others/index-11-10.15-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $log = Join-Path $env:ProgramData 'openbootcamp\apple-drivers.log'
@@ -179,6 +184,35 @@ function Expand-DriverInstallers([string] $folder) {
     }
 }
 
+
+# Pre-2018 MacBooks: Apple's Boot Camp trackpad driver is a plain mouse. The open-source
+# mac-precision-touchpad driver (Microsoft-signed, pinned by SHA-256) makes it a Windows precision
+# touchpad with gestures. Installed only for trackpads its INF lists, never on T2 Macs.
+function Install-PrecisionTouchpad([string] $model) {
+    if ($NoPrecisionTouchpad -or $T2Models -contains $model) { return 0 }
+    $folder = Join-Path $Work 'precision-touchpad'
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    $zip = Join-Path $folder 'drivers.zip'
+    Write-Step 'Checking the trackpad for precision touchpad support...'
+    (New-Object Net.WebClient).DownloadFile($PrecisionUrl, $zip)
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $PrecisionHash) { throw 'The precision touchpad driver did not match its pinned checksum.' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $out = Join-Path $folder 'x'
+    if (Test-Path $out) { Remove-Item -Recurse -Force $out }
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
+    $inf = Get-ChildItem $out -Recurse -Filter AmtPtpDevice.inf | Select-Object -First 1
+    $ids = (Get-DriverIndex $inf.DirectoryName | Select-Object -First 1).Ids
+    $pads = @(Get-CimInstance Win32_PnPEntity | Where-Object {
+        $_.HardwareID -and @($_.HardwareID | Where-Object { $ids -contains $_.ToUpperInvariant() }).Count -gt 0 -and $_.Service -notmatch '^AmtPtp' -and $_.Name -notmatch 'Precision' })   # already a precision touchpad
+    if (-not $pads) { Write-Step 'No trackpad that needs the precision touchpad driver.'; return 0 }
+    Write-Step "Precision touchpad driver for: $(($pads | ForEach-Object Name) -join ', ')"
+    if ($DryRun) { return 0 }
+    $output = & pnputil.exe /add-driver $inf.FullName /install 2>&1
+    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010 -and $LASTEXITCODE -ne 259) { Write-Step "  failed ($LASTEXITCODE): $($output | Select-Object -Last 1)"; return 1 }
+    Write-Step 'Precision touchpad driver installed.'
+    return 0
+}
+
 try {
     if (-not $SevenZip -or -not (Test-Path $SevenZip)) { throw '7-Zip (7z.exe) is required.' }
     $model = Get-MacModel
@@ -186,7 +220,7 @@ try {
         Write-Step 'Not an Apple computer; nothing to do.'; exit 0
     }
     $needy = @(Get-NeedyDevices)
-    if (-not $needy) { Write-Step "All devices on this $model have working drivers; nothing to install."; exit 0 }
+    if (-not $needy) { Write-Step "All devices on this $model have working drivers."; exit (Install-PrecisionTouchpad $model) }
     Write-Step "Devices without a working driver: $($needy.Count)"
     $needy | ForEach-Object { Write-Step "  - $($_.Name) [code $($_.ConfigManagerErrorCode)]" }
 
@@ -228,6 +262,7 @@ try {
     }
     foreach ($device in $unmatched) { Write-Step "No Apple driver for: $($device.Name)" }
     Write-Step ("{2} {0} driver(s){1}." -f ($matched.Count - $failed), $(if ($failed) { ", $failed failed" } else { '' }), $(if ($DryRun) { 'Would install' } else { 'Installed' }))
+    $failed += Install-PrecisionTouchpad $model
     if (-not $Keep -and -not $Source -and -not $DryRun) { Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue }
     exit $(if ($failed) { 1 } else { 0 })
 }

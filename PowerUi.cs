@@ -25,7 +25,7 @@ internal sealed partial class ControlPanel
             ProcessorPower.SetBoost(boostCheck.Checked ? 2u : 0u);
             string ignored;
             if (boostCheck.Checked && power != null && (power.Ac < 100 || power.Dc < 100)) ApplyProcessorLimits(100, 100, out ignored);
-            status.Text = boostCheck.Checked ? "Turbo Boost on." : "Turbo Boost off: the CPU stays at its 2.3 GHz base clock.";
+            status.Text = boostCheck.Checked ? "Turbo Boost on." : "Turbo Boost off: the CPU stays at its " + BaseClock() + " base clock.";
         }
         catch (Exception ex) { status.Text = ex.Message; }
         SyncBoost();
@@ -53,6 +53,11 @@ internal sealed partial class ControlPanel
         try { read = await Task.Run((Func<PowerState>)PowerClient.Get); }
         finally { tdpBusy = false; }
         if (generation == tdpGeneration) tdp = read;   // a Set finished meanwhile: its result is newer
+        if (read.Available && read.OriginalPl1 > 0 && MacModels.FirmwareTdp <= 0)
+        {
+            MacModels.FirmwareTdp = read.OriginalPl1;   // unlisted Macs scale their presets from this
+            cpuSlider.Maximum = PowerPresets.MaxSustained;
+        }
         if (!IsDisposed) UpdatePowerUi();
     }
 
@@ -186,8 +191,8 @@ internal sealed partial class ControlPanel
                 y += 40;
                 return Tuple.Create(s, v);
             };
-            int cur1 = TdpReady ? (int)Math.Round(tdp.Pl1) : 28, cur2 = TdpReady ? (int)Math.Round(tdp.Pl2) : 40;
-            var sustained = row("Sustained (PL1)", PowerPresets.MinWatts, 64, Math.Min(64, cur1)).Item1;
+            int cur1 = TdpReady ? (int)Math.Round(tdp.Pl1) : PowerPresets.Limits[1][0], cur2 = TdpReady ? (int)Math.Round(tdp.Pl2) : PowerPresets.Limits[1][1];
+            var sustained = row("Sustained (PL1)", PowerPresets.MinWatts, PowerPresets.MaxSustained, Math.Min(PowerPresets.MaxSustained, cur1)).Item1;
             var burst = row("Burst (PL2)", PowerPresets.MinWatts, PowerPresets.MaxWatts, Math.Min(PowerPresets.MaxWatts, cur2)).Item1;
             sustained.ValueChanged += delegate { if (burst.Value < sustained.Value) burst.Value = sustained.Value; };
             burst.ValueChanged += delegate { if (burst.Value < sustained.Value) sustained.Value = burst.Value; };
@@ -218,6 +223,22 @@ internal sealed partial class ControlPanel
                 if (!IsDisposed) UpdatePowerUi();
             };
             Theme.ShowScaled(dialog, this);
+        }
+    }
+}
+
+internal sealed partial class ControlPanel
+{
+    private static string baseClock;
+
+    // The CPU's rated (base) clock, e.g. "2.3 GHz", from the processor's nominal frequency.
+    private static string BaseClock()
+    {
+        if (baseClock != null) return baseClock;
+        using (var cpu = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
+        {
+            object mhz = cpu == null ? null : cpu.GetValue("~MHz");
+            return baseClock = mhz is int && (int)mhz > 0 ? ((int)mhz / 1000.0).ToString("0.0#") + " GHz" : "rated";
         }
     }
 }

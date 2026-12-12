@@ -179,7 +179,8 @@ internal sealed partial class ControlPanel
             s.AppendLine((ok ? "  OK   " : "  --   ") + name.PadRight(18) + detail);
         s.AppendLine("openbootcamp " + Application.ProductVersion + " on " + FriendlyModel(model));
         s.AppendLine();
-        line(coolingSupported, "Mac model", coolingSupported ? "MacBook Pro 15,2: all features supported" : "Fan, power and charge features target the MacBook Pro 15,2");
+        MacModel mm = MacModels.Current;
+        line(coolingSupported, "Mac model", coolingSupported ? mm.Name + (mm.Cpu != null ? ", " + mm.Cpu.Name + " CPU" : "") + (mm.T2 ? ", T2" : "") : "not a Mac: fan, power and charge features need Apple hardware");
 
         bool service = false;
         try { using (var sc = new System.ServiceProcess.ServiceController(TouchBarService.Name)) service = sc.Status == System.ServiceProcess.ServiceControllerStatus.Running; }
@@ -200,7 +201,7 @@ internal sealed partial class ControlPanel
             try
             {
                 CoolingReading r = CoolingHardware.ReadCooling();
-                line(true, "Fans", r.Speeds[0].ToString("N0") + " / " + r.Speeds[1].ToString("N0") + " RPM"
+                line(true, r.Speeds.Length == 1 ? "Fan" : "Fans", String.Join(" / ", Array.ConvertAll(r.Speeds, v => v.ToString("N0"))) + " RPM"
                     + (r.Temperature.HasValue ? ", CPU " + r.Temperature.Value.ToString("N0") + " °C" : ""));
                 foreach (string detail in CoolingHardware.ReadFanDetails().Split('\n'))
                     if (detail.Trim().Length > 0) s.AppendLine("                         " + detail.Trim());

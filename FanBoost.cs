@@ -1,33 +1,42 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
-using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
+// Fan control for every Intel Mac the Apple SMC driver supports, with 1 to 4 fans:
+//  - T2 Macs (2018+): per-fan mode keys FnMd (0 auto / 1 manual), float targets FnTg.
+//  - Older Macs: a force bitmask "FS! " (bit n = fan n manual), fpe2 targets FnTg.
+// Every fan touched is put back in automatic mode, and that is verified, however control ends.
 internal static partial class CoolingHardware
 {
     internal const int BoostSeconds = 8;
     internal const int CurveCutoff = 95;
+    internal const int MaxFans = 4;
     internal static readonly int[] CurveTemperatures = { 35, 45, 55, 65, 75, 85, 90, CurveCutoff };
     private const string SmcMutexName = @"Global\AppleSmcAccess";
+
+    // Fans this Mac reported last time it was read (the UI shows one curve per fan). 0 = unknown.
+    internal static volatile int KnownFans;
 
     internal static string ControlFans(CancellationToken stop, Action<string> progress, int[][] curves)
     {
         return WithSmcSession(handle => ControlWithRecovery(handle, stop, progress, curves));
     }
 
-    // Puts both fans back in Apple automatic mode; used when the fan worker died mid-run.
+    // Puts every fan back in Apple automatic mode; used when the fan worker died mid-run.
     internal static string RestoreAutomaticFans()
     {
         return WithSmcSession(handle =>
         {
             var failures = new List<string>();
-            for (int fan = 0; fan < 2; fan++)
+            for (int fan = 0; fan < FanCount(handle); fan++)
             {
-                string error = RestoreFanAuto(handle, "F" + fan + "Md");
+                string error = RestoreFanAuto(handle, fan);
                 if (error != null) failures.Add("Fan " + (fan + 1) + ": " + error);
             }
             return failures.Count == 0 ? null : String.Join(" ", failures);
@@ -48,13 +57,8 @@ internal static partial class CoolingHardware
 
     private static T WithSmcSession<T>(Func<Smc, T> operation)
     {
-        using (var bios = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS"))
-        {
-            if (bios == null || !String.Equals(bios.GetValue("SystemManufacturer") as string, "Apple Inc.", StringComparison.OrdinalIgnoreCase)
-                || !String.Equals(bios.GetValue("SystemProductName") as string, "MacBookPro15,2", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("This SMC feature is available on the reference MacBookPro15,2 only.");
-        }
-
+        if (!MacModels.IsMac())
+            throw new InvalidOperationException("Fan control needs a Mac with Apple's System Management Controller.");
         using (var gate = new Mutex(false, SmcMutexName))
         {
             bool held;
@@ -71,22 +75,70 @@ internal static partial class CoolingHardware
         }
     }
 
+    internal static int FanCount(Smc handle)
+    {
+        int count = (int)ReadNumber(handle, "FNum");
+        if (count < 1 || count > MaxFans)
+            throw new InvalidOperationException(count == 0 ? "This Mac has no fans to control." : "The SMC reported " + count + " fans.");
+        KnownFans = count;
+        return count;
+    }
+
+    private static bool KeyExists(Smc handle, string key)
+    {
+        try { ReadKey(handle, 0x13, key, 6); return true; }
+        catch (Exception) { return false; }
+    }
+
+    // Older Macs have no FnMd keys; manual mode is a bit per fan in "FS! ".
+    private static bool UsesForceBits(Smc handle)
+    {
+        return !KeyExists(handle, "F0Md") && KeyExists(handle, "FS! ");
+    }
+
+    private static double ModeOf(Smc handle, int fan, bool forceBits)
+    {
+        if (!forceBits) return ReadNumber(handle, "F" + fan + "Md");
+        return ((int)ReadNumber(handle, "FS! ") >> fan) & 1;
+    }
+
+    private static void SetManual(Smc handle, int fan, bool manual, bool forceBits)
+    {
+        if (!forceBits) { WriteFanKey(handle, "F" + fan + "Md", new byte[] { (byte)(manual ? 1 : 0) }); return; }
+        int bits = (int)ReadNumber(handle, "FS! ");
+        bits = manual ? bits | (1 << fan) : bits & ~(1 << fan);
+        WriteFanKey(handle, "FS! ", new[] { (byte)(bits >> 8), (byte)bits });
+    }
+
+    // A target in the key's own format: float (T2) or fpe2 (older Macs, big-endian RPM × 4).
+    private static byte[] EncodeTarget(Smc handle, string key, float rpm)
+    {
+        byte[] info = ReadKey(handle, 0x13, key, 6);
+        string type = Encoding.ASCII.GetString(info, 1, 4).TrimEnd(' ', '\0');
+        if (type == "flt" && info[0] == 4) return BitConverter.GetBytes(rpm);
+        if (type == "fpe2" && info[0] == 2)
+        {
+            int raw = (int)Math.Round(rpm * 4);
+            return new[] { (byte)(raw >> 8), (byte)raw };
+        }
+        throw new InvalidOperationException(key + " has an unsupported SMC format.");
+    }
+
     private static string ControlWithRecovery(Smc handle, CancellationToken stop, Action<string> progress, int[][] curves)
     {
-        if (ReadNumber(handle, "FNum") != 2)
-            throw new InvalidOperationException("The SMC did not report the two expected fans.");
-
-        var targets = new float[2];
-        var minimums = new double[2];
-        var maximums = new double[2];
-        var automaticTargets = new double[2];
-        for (int fan = 0; fan < targets.Length; fan++)
+        int count = FanCount(handle);
+        bool forceBits = UsesForceBits(handle);
+        var targets = new float[count];
+        var minimums = new double[count];
+        var maximums = new double[count];
+        var automaticTargets = new double[count];
+        for (int fan = 0; fan < count; fan++)
         {
             string key = "F" + fan;
-            RequireFormat(handle, key + "Md", 1, "ui8", "flag");
-            RequireFormat(handle, key + "Tg", 4, "flt");
-            if (ReadNumber(handle, key + "Md") != 0)
-                throw new InvalidOperationException("Both fans must start in automatic mode.");
+            if (!forceBits) RequireFormat(handle, key + "Md", 1, "ui8", "flag");
+            RequireFormat(handle, key + "Tg", -1, "flt", "fpe2");
+            if (ModeOf(handle, fan, forceBits) != 0)
+                throw new InvalidOperationException("Every fan must start in automatic mode. Close other fan utilities and retry.");
             double minimum = ReadSpeed(handle, key + "Mn");
             double maximum = ReadSpeed(handle, key + "Mx");
             if (minimum <= 0 || minimum >= maximum)
@@ -97,12 +149,13 @@ internal static partial class CoolingHardware
             targets[fan] = (float)maximum;
         }
 
+        Func<int, int[]> curveFor = fan => curves[Math.Min(fan, curves.Length - 1)];   // extra fans follow the last curve
         if (curves != null)
         {
             ValidateCurves(curves);
             double temperature = GetCurveTemperature(handle);
-            for (int fan = 0; fan < targets.Length; fan++)
-                targets[fan] = CurveTarget(curves[fan], temperature, minimums[fan], maximums[fan], automaticTargets[fan]);
+            for (int fan = 0; fan < count; fan++)
+                targets[fan] = CurveTarget(curveFor(fan), temperature, minimums[fan], maximums[fan], automaticTargets[fan]);
         }
 
         int touched = 0;
@@ -110,43 +163,42 @@ internal static partial class CoolingHardware
         var restoreFailures = new List<string>();
         try
         {
-            for (int fan = 0; fan < targets.Length; fan++)
+            for (int fan = 0; fan < count; fan++)
             {
                 stop.ThrowIfCancellationRequested();
                 string key = "F" + fan;
                 touched = fan + 1;
-                WriteFanKey(handle, key + "Md", new byte[] { 1 });
-                WriteFanKey(handle, key + "Tg", BitConverter.GetBytes(targets[fan]));
-                WaitForFanTarget(handle, key, targets[fan], stop);
+                SetManual(handle, fan, true, forceBits);
+                WriteFanKey(handle, key + "Tg", EncodeTarget(handle, key + "Tg", targets[fan]));
+                WaitForFanTarget(handle, fan, forceBits, targets[fan], stop);
             }
-            progress("Targets confirmed: " + targets[0].ToString("N0") + " / " + targets[1].ToString("N0") + " RPM.");
+            progress("Targets confirmed: " + Rpm(targets) + ".");
             if (curves == null)
                 stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(BoostSeconds));
             else
                 while (!stop.WaitHandle.WaitOne(2000))
                 {
                     double temperature = GetCurveTemperature(handle);
-                    var actual = new double[targets.Length];
-                    for (int fan = 0; fan < targets.Length; fan++)
+                    var actual = new double[count];
+                    for (int fan = 0; fan < count; fan++)
                     {
                         string key = "F" + fan;
-                        if (ReadNumber(handle, key + "Md") != 1)
+                        if (ModeOf(handle, fan, forceBits) != 1)
                             throw new IOException("The SMC exited manual mode for fan " + (fan + 1) + ".");
                         actual[fan] = ReadSpeed(handle, key + "Ac");
                         if (actual[fan] < minimums[fan] / 2)
                             throw new IOException("Fan " + (fan + 1) + " fell below half its minimum RPM.");
-                        float target = CurveTarget(curves[fan], temperature, minimums[fan], maximums[fan], automaticTargets[fan]);
+                        float target = CurveTarget(curveFor(fan), temperature, minimums[fan], maximums[fan], automaticTargets[fan]);
                         if (Math.Abs(ReadSpeed(handle, key + "Tg") - target) > 1)
                         {
                             stop.ThrowIfCancellationRequested();
-                            WriteFanKey(handle, key + "Tg", BitConverter.GetBytes(target));
-                            WaitForFanTarget(handle, key, target, stop);
+                            WriteFanKey(handle, key + "Tg", EncodeTarget(handle, key + "Tg", target));
+                            WaitForFanTarget(handle, fan, forceBits, target, stop);
                         }
                         targets[fan] = target;
                     }
-                    progress("CPU " + temperature.ToString("N1") + " °C · Fans "
-                        + actual[0].ToString("N0") + " / " + actual[1].ToString("N0") + " RPM."
-                        + Environment.NewLine + "Curve targets " + targets[0].ToString("N0") + " / " + targets[1].ToString("N0") + " RPM.");
+                    progress("CPU " + temperature.ToString("N1") + " °C · " + (count == 1 ? "Fan " : "Fans ") + Rpm(actual) + "."
+                        + Environment.NewLine + "Curve target" + (count == 1 ? " " : "s ") + Rpm(targets) + ".");
                 }
         }
         catch (OperationCanceledException) { }
@@ -155,8 +207,7 @@ internal static partial class CoolingHardware
         {
             for (int fan = 0; fan < touched; fan++)
             {
-                string mode = "F" + fan + "Md";
-                string error = RestoreFanAuto(handle, mode);
+                string error = RestoreFanAuto(handle, fan);
                 if (error != null)
                     restoreFailures.Add("Fan " + (fan + 1) + ": " + error);
             }
@@ -168,10 +219,15 @@ internal static partial class CoolingHardware
         return touched == 0 ? "Manual control canceled." : "Apple automatic fan control restored.";
     }
 
+    private static string Rpm<T>(T[] values) where T : IConvertible
+    {
+        return String.Join(" / ", values.Select(v => Convert.ToDouble(v).ToString("N0"))) + " RPM";
+    }
+
     internal static void ValidateCurves(int[][] curves)
     {
-        if (curves == null || curves.Length != 2)
-            throw new ArgumentException("Two fan curves are required.");
+        if (curves == null || curves.Length < 1 || curves.Length > MaxFans)
+            throw new ArgumentException("One curve per fan is required.");
         foreach (int[] curve in curves)
         {
             if (curve == null || curve.Length != CurveTemperatures.Length)
@@ -186,14 +242,20 @@ internal static partial class CoolingHardware
         }
     }
 
+    // CPU temperature sensors, most direct first; models differ in which ones they have.
+    internal static readonly string[] CpuSensors = { "TCXC", "TC0P", "TC0D", "TC0E", "TC0F", "TC0H", "TCAD" };
+
     private static double GetCurveTemperature(Smc handle)
     {
-        double? temperature = ReadTemperature(handle, "TCXC");
-        if (!temperature.HasValue)
-            throw new IOException("The CPU PECI sensor did not report a usable temperature.");
-        if (temperature.Value >= CurveCutoff)
-            throw new IOException("CPU temperature reached the " + CurveCutoff + " °C cutoff.");
-        return temperature.Value;
+        foreach (string key in CpuSensors)
+        {
+            double? temperature = ReadTemperature(handle, key);
+            if (!temperature.HasValue) continue;
+            if (temperature.Value >= CurveCutoff)
+                throw new IOException("CPU temperature reached the " + CurveCutoff + " °C cutoff.");
+            return temperature.Value;
+        }
+        throw new IOException("No CPU temperature sensor reported a usable value.");
     }
 
     internal static float CurveTarget(int[] curve, double temperature, double minimum, double maximum, double automaticTarget)
@@ -217,47 +279,52 @@ internal static partial class CoolingHardware
         return (float)Math.Min(maximum, Math.Max(automaticTarget, minimum + (maximum - minimum) * percent / 100.0));
     }
 
-    private static void WaitForFanTarget(Smc handle, string key, float requested, CancellationToken stop)
+    private static void WaitForFanTarget(Smc handle, int fan, bool forceBits, float requested, CancellationToken stop)
     {
+        string key = "F" + fan;
         double mode = -1;
         double target = -1;
         for (int attempt = 0; attempt < 8; attempt++)
         {
             stop.ThrowIfCancellationRequested();
-            mode = ReadNumber(handle, key + "Md");
+            mode = ModeOf(handle, fan, forceBits);
             target = ReadSpeed(handle, key + "Tg");
             if (mode == 1 && Math.Abs(target - requested) <= 1)
                 return;
             stop.WaitHandle.WaitOne(75);
         }
-        throw new IOException(key + " reported mode " + mode + " and target " + target.ToString("N0")
+        throw new IOException("Fan " + (fan + 1) + " reported mode " + mode + " and target " + target.ToString("N0")
             + " RPM after requesting " + requested.ToString("N0") + " RPM in manual mode.");
     }
 
+    // length -1: any length.
     private static void RequireFormat(Smc handle, string key, int length, params string[] formats)
     {
         byte[] info = ReadKey(handle, 0x13, key, 6);
         string type = Encoding.ASCII.GetString(info, 1, 4).TrimEnd(' ', '\0');
-        if (info[0] != length || Array.IndexOf(formats, type) < 0)
+        if ((length >= 0 && info[0] != length) || Array.IndexOf(formats, type) < 0)
             throw new InvalidOperationException(key + " has an unsupported SMC format.");
     }
 
-    private static string RestoreFanAuto(Smc handle, string mode)
+    private static string RestoreFanAuto(Smc handle, int fan)
     {
         string lastError = null;
+        bool forceBits;
+        try { forceBits = UsesForceBits(handle); }
+        catch (Exception ex) { return ex.Message; }
         for (int attempt = 0; attempt < 3; attempt++)
         {
             try
             {
-                if (ReadNumber(handle, mode) == 0)
+                if (ModeOf(handle, fan, forceBits) == 0)
                     return null;
             }
             catch (Exception ex) { lastError = ex.Message; }
 
             try
             {
-                WriteFanKey(handle, mode, new byte[] { 0 });
-                if (ReadNumber(handle, mode) == 0)
+                SetManual(handle, fan, false, forceBits);
+                if (ModeOf(handle, fan, forceBits) == 0)
                     return null;
                 lastError = "SMC still reports manual mode.";
             }
@@ -267,10 +334,13 @@ internal static partial class CoolingHardware
         return lastError;
     }
 
+    // Only fan mode and target keys may ever be written.
     private static void WriteFanKey(Smc smc, string key, byte[] value)
     {
-        if (!((key == "F0Md" || key == "F1Md") && value.Length == 1 && value[0] <= 1)
-            && !((key == "F0Tg" || key == "F1Tg") && value.Length == 4))
+        bool allowed = (Regex.IsMatch(key, "^F[0-3]Md$") && value.Length == 1 && value[0] <= 1)
+            || (Regex.IsMatch(key, "^F[0-3]Tg$") && (value.Length == 4 || value.Length == 2))
+            || (key == "FS! " && value.Length == 2 && value[0] == 0 && value[1] < 16);
+        if (!allowed)
             throw new ArgumentException("Unsupported fan write.", "key");
         if (smc.Mfc) { MfcSmc.Write(smc.Handle, key, value); return; }
         SafeFileHandle handle = smc.Handle;
