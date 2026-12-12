@@ -55,7 +55,7 @@ The app hides hardware-specific cards that do not apply and explains detected li
 openbootcamp identifies the model from the firmware and adapts to it.
 
 - **T2 Macs (2018–2020)** — Available controls depend on the hardware and installed drivers. Touch Bar controls apply to supported Touch Bar MacBook Pros.
-- **Earlier Intel Macs (before 2018)** — Support is preliminary. v0.2.0 expands the power-limit database and adapts the interface to the hardware. Custom rendering on the 2016–2017 T1 Touch Bar remains research.
+- **Earlier Intel Macs (before 2018)** — Support is preliminary. The model database covers 2012–2020 Intel Macs, and the interface adapts to the hardware. Custom rendering on the 2016–2017 T1 Touch Bar remains research.
 - **Macs with a physical esc key** (16-inch 2019, 13-inch 2020) leave esc off the Touch Bar, like macOS.
 
 Developed and tested on a MacBook Pro 13" 2018 (MacBookPro15,2). Reports from other models are very welcome. Touch ID and Windows Hello are separate research work and are outside this release.

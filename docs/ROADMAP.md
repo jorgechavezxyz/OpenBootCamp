@@ -20,7 +20,8 @@ See the [README](../README.md#features) for the app overview and the [hardware c
 
 ## Research and future work
 
-- **Touch ID and Windows Hello.** Experimental read-only Secure Enclave transport work has run on one MacBookPro15,2. Touch ID is outside the v0.3.0 release. The goal is Windows-native fingerprint enrollment and management, persistence across reboots, and Windows Hello authentication without requiring macOS. Preserve Secure Enclave protections and support coexistence with macOS.
+- **Touch ID and Windows Hello.** Experimental work on one MacBookPro15,2 has created a Windows-owned Secure Enclave identity that survives a full power-off. Unlocking it and fingerprint enrollment are next. Touch ID is not in any release. The goal is Windows-native fingerprint enrollment and management, persistence across reboots, and Windows Hello authentication without requiring macOS. Preserve Secure Enclave protections and support coexistence with macOS.
+- **Undervolting.** Tested on a MacBookPro15,2: the CPU accepts voltage-offset reads but rejects every write, including 0 mV (overclocking mailbox status 0x01), so the voltage controls are locked by firmware. Not planned for T2 Macs. 2013–2015 Macs may still allow it and are untested.
 - **Keyboard and trackpad.** Investigate function-key modes, keyboard backlight, Force Touch, haptics and palm rejection. Verify hardware behavior and upstream licenses before adopting a replacement.
 - **Driver management.** Extend setup and the existing inventory and backup tools with candidate validation, verified binding and a tested path back to stock Boot Camp.
 - **Compatibility.** Record the Mac model, Windows build, app version and results before marking a feature as validated. Prioritize hardware safety, signed upstream components and independently removable modules.
