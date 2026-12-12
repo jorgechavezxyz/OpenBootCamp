@@ -214,6 +214,7 @@ internal sealed class TouchBarHost : IDisposable
     private void Touched(bool down, double position)
     {
         Action run = null;
+        bool redraw = true;
         lock (sync)
         {
             if (!down)
@@ -227,9 +228,9 @@ internal sealed class TouchBarHost : IDisposable
                 run = Begin(position);
             }
             else
-                Move(position);
+                redraw = Move(position);   // a resting finger reports ~100 times a second: redraw only on a visible change
         }
-        wake.Set();
+        if (redraw) wake.Set();
         if (run != null)
             Run(run);
     }
@@ -292,7 +293,7 @@ internal sealed class TouchBarHost : IDisposable
     }
 
 
-    private void Move(double position)
+    private bool Move(double position)
     {
         if (sliderAction != 0 && expanded >= 0 && expanded < shown.Count)
         {
@@ -303,10 +304,11 @@ internal sealed class TouchBarHost : IDisposable
             {
                 sliderLevel = level;
                 sliderWriter.Write(sliderAction, level);
+                return true;
             }
-            return;
+            return false;
         }
-        if (pressed < 0 || cancelled) return;
+        if (pressed < 0 || cancelled) return false;
         double left, right;
         TouchBarLayout.Span(shown, pressed, out left, out right);
         double slack = 0.01;
@@ -316,7 +318,9 @@ internal sealed class TouchBarHost : IDisposable
             cancelled = true;
             pressed = -1;
             repeatTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            return true;
         }
+        return false;
     }
 
     private Action Release()
@@ -336,13 +340,22 @@ internal sealed class TouchBarHost : IDisposable
         return run;
     }
 
+    private int repeating;
+
     private void Repeat()
     {
-        Action run = null;
-        lock (sync)
-            if (touching && pressed >= 0 && !cancelled && pressed < shown.Count)
-                run = Fire(shown[pressed]);
-        if (run != null) Run(run);
+        // The timer doesn't wait for a slow step (brightness goes through WMI): skip ticks while one
+        // runs, so steps don't pile up and keep going after the finger lifts.
+        if (Interlocked.Exchange(ref repeating, 1) == 1) return;
+        try
+        {
+            Action run = null;
+            lock (sync)
+                if (touching && pressed >= 0 && !cancelled && pressed < shown.Count)
+                    run = Fire(shown[pressed]);
+            if (run != null) Run(run);
+        }
+        finally { Interlocked.Exchange(ref repeating, 0); }
     }
 
     // Called under sync; returns the work to run outside the lock.
@@ -598,7 +611,8 @@ internal sealed class TouchBarHost : IDisposable
         try { ownership.Release(); } catch (SemaphoreFullException) { }
         ownership.Dispose();
         if (userOwnership != null) userOwnership.Dispose();   // closing the last handle lets the service take over
-        wake.Dispose();
+        // wake is not disposed: timer and worker callbacks still running may Set() it, and a Set on a
+        // disposed event would end the process. It is one small kernel object.
     }
 
     // Applies slider levels on a worker so slow WMI brightness calls never stall touch handling.

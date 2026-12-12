@@ -63,6 +63,13 @@ internal sealed class WifiRecovery : IDisposable
         watcher = new EventLogWatcher(new EventLogQuery("System", PathType.LogName, query));
         watcher.EventRecordWritten += (sender, e) =>
         {
+            // A broken subscription (event log service restarted, ...) also raises this, with no record:
+            // that is not a Wi-Fi failure.
+            if (e.EventRecord == null)
+            {
+                TouchBarLog.Write("Wi-Fi watcher: " + (e.EventException == null ? "no event" : e.EventException.Message));
+                return;
+            }
             string message = "";
             try { if (e.EventRecord != null) { message = e.EventRecord.FormatDescription() ?? ""; e.EventRecord.Dispose(); } }
             catch (Exception) { }
@@ -89,11 +96,19 @@ internal sealed class WifiRecovery : IDisposable
     // Called after resume too: a Wi-Fi device left in an error state is restarted.
     internal void CheckDevice()
     {
+        // The adapter wasn't there when the service started (early in boot, or already failed):
+        // look for it again, so recovery isn't off for the whole boot.
+        if (pnpId == null && watcher == null && !stopping)
+        {
+            lock (gate) if (pnpId == null && watcher == null) Begin();
+            if (pnpId != null) TouchBarLog.Write("Wi-Fi recovery: adapter found after start.");
+        }
         if (pnpId == null) return;
         try
         {
             using (var q = new ManagementObjectSearcher("SELECT ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPDeviceID = '" + pnpId.Replace("\\", "\\\\").Replace("'", "") + "'"))
-                foreach (ManagementObject d in q.Get())
+                using (ManagementObjectCollection c = q.Get())
+                foreach (ManagementObject d in c)
                     using (d)
                     {
                         int code = Convert.ToInt32(d["ConfigManagerErrorCode"]);
@@ -210,11 +225,21 @@ internal sealed class WifiRecovery : IDisposable
         catch (Exception) { }
     }
 
-    private ManagementObject Adapter()
+    private ManagementObject Adapter() { return Adapter("*"); }
+
+    private ManagementObject Adapter(string fields)
     {
-        using (var q = new ManagementObjectSearcher("SELECT * FROM Win32_NetworkAdapter WHERE PNPDeviceID = '" + pnpId.Replace("\\", "\\\\").Replace("'", "") + "'"))
-            foreach (ManagementObject a in q.Get()) return a;
+        using (var q = new ManagementObjectSearcher("SELECT " + fields + " FROM Win32_NetworkAdapter WHERE PNPDeviceID = '" + pnpId.Replace("\\", "\\\\").Replace("'", "") + "'"))
+        using (ManagementObjectCollection c = q.Get())
+            foreach (ManagementObject a in c) return a;
         return null;
+    }
+
+    // Polled about once a second during a recovery: read only the status.
+    private int Status()
+    {
+        using (ManagementObject a = Adapter("NetConnectionStatus"))
+            return a == null || a["NetConnectionStatus"] == null ? -1 : Convert.ToInt32(a["NetConnectionStatus"]);
     }
 
     private bool WaitConnected(int seconds)
@@ -231,12 +256,18 @@ internal sealed class WifiRecovery : IDisposable
     {
         string profile = LastProfile();
         if (profile == null || profile.IndexOf('"') >= 0) return;
+        // Name the interface too: with a second Wi-Fi adapter (a USB dongle) netsh needs it.
+        string iface = null;
+        try { using (ManagementObject a = Adapter("NetConnectionID")) if (a != null) iface = Convert.ToString(a["NetConnectionID"]); }
+        catch (Exception) { }
+        string args = "wlan connect name=\"" + profile + "\"" + (String.IsNullOrEmpty(iface) || iface.IndexOf('"') >= 0 ? "" : " interface=\"" + iface + "\"");
         TouchBarLog.Write("Wi-Fi recovery: asking Windows to reconnect to " + profile + ".");
         try
         {
-            var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netsh.exe"), "wlan connect name=\"" + profile + "\"")
+            var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netsh.exe"), args)
             { UseShellExecute = false, CreateNoWindow = true };
-            using (var p = System.Diagnostics.Process.Start(info)) p.WaitForExit(15000);
+            using (var p = System.Diagnostics.Process.Start(info))
+                if (p.WaitForExit(15000) && p.ExitCode != 0) TouchBarLog.Write("Wi-Fi reconnect: netsh exit " + p.ExitCode + ".");
         }
         catch (Exception ex) { TouchBarLog.Write("Wi-Fi reconnect: " + ex.Message); return; }
         WaitConnected(20);
@@ -277,21 +308,12 @@ internal sealed class WifiRecovery : IDisposable
         return DateTime.UtcNow.AddDays(-7);
     }
 
-    private bool Connected()
-    {
-        using (ManagementObject a = Adapter())
-            return a != null && a["NetConnectionStatus"] != null && Convert.ToInt32(a["NetConnectionStatus"]) == 2;
-    }
+    private bool Connected() { return Status() == 2; }
 
     private bool AdapterWorking()
     {
-        using (ManagementObject a = Adapter())
-        {
-            if (a == null) return false;
-            object status = a["NetConnectionStatus"];   // 2 connected, 7 media disconnected (radio up, no network)
-            int s = status == null ? -1 : Convert.ToInt32(status);
-            return s == 2 || s == 7;
-        }
+        int s = Status();   // 2 connected, 7 media disconnected (radio up, no network)
+        return s == 2 || s == 7;
     }
 
     private static bool FindAdapter(out string service, out string pnp)
@@ -300,11 +322,13 @@ internal sealed class WifiRecovery : IDisposable
         try
         {
             using (var q = new ManagementObjectSearcher(@"root\StandardCimv2", "SELECT PnPDeviceID FROM MSFT_NetAdapter WHERE NdisPhysicalMedium = 9 AND HardwareInterface = TRUE"))
-                foreach (ManagementObject a in q.Get())
+                using (ManagementObjectCollection c = q.Get())
+                foreach (ManagementObject a in c)
                     using (a) { pnp = Convert.ToString(a["PnPDeviceID"]); break; }
             if (String.IsNullOrEmpty(pnp)) return false;
             using (var q = new ManagementObjectSearcher("SELECT ServiceName FROM Win32_NetworkAdapter WHERE PNPDeviceID = '" + pnp.Replace("\\", "\\\\").Replace("'", "") + "'"))
-                foreach (ManagementObject a in q.Get())
+                using (ManagementObjectCollection c = q.Get())
+                foreach (ManagementObject a in c)
                     using (a) { service = Convert.ToString(a["ServiceName"]); break; }
             return !String.IsNullOrEmpty(service);
         }

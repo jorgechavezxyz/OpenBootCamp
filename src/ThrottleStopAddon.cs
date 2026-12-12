@@ -371,6 +371,19 @@ internal static class ThrottleStopAddon
     private static void Start()
     {
         if (!Installed) return;
+        // Setup, sign-in, wake and the watchdog can each launch a start at nearly the same moment, from
+        // separate processes: one at a time, or both would see "not running" and start two copies.
+        using (var once = new System.Threading.Mutex(false, @"Global\openbootcamp.ThrottleStopStart"))
+        {
+            try { if (!once.WaitOne(30000)) return; }
+            catch (System.Threading.AbandonedMutexException) { }
+            try { StartLocked(); }
+            finally { once.ReleaseMutex(); }
+        }
+    }
+
+    private static void StartLocked()
+    {
         bool other;
         if (Running(out other)) return;
         // Another ThrottleStop (the user's own) would fight ours over the same settings.
@@ -442,23 +455,37 @@ internal static class ThrottleStopAddon
         {
             try
             {
-                if (restart) Stop();
+                // After wake, bring it back in the session it ran in (after fast user switching that
+                // may not be the one on screen).
+                int session = -1;
+                if (restart) { session = OurSession(); Stop(); }
                 bool other;
                 if (Running(out other) || other) return;   // ours is up, or the user runs their own copy
                 if (Process.GetCurrentProcess().SessionId != 0) Start();
                 // ThrottleStop won't run as SYSTEM in session 0: start it in the signed-in user's
                 // session with that user's administrator token, the same way the app does.
-                else StartInUserSession();
+                else StartInUserSession(session);
             }
             catch (Exception ex) { TouchBarLog.Write("ThrottleStop add-on: " + ex.Message); }
         }
     }
 
-    private static void StartInUserSession()
+    private static int OurSession()
     {
-        uint session = WTSGetActiveConsoleSessionId();
-        IntPtr user, token = IntPtr.Zero;
-        if (session == 0xFFFFFFFF || !WTSQueryUserToken(session, out user)) return;   // nobody signed in yet
+        foreach (Process p in Process.GetProcessesByName("ThrottleStop"))
+            using (p)
+                if (IsOurs(p)) return p.SessionId;
+        return -1;
+    }
+
+    private static void StartInUserSession(int preferred)
+    {
+        IntPtr user, token = IntPtr.Zero, env = IntPtr.Zero;
+        if (!(preferred > 0 && WTSQueryUserToken((uint)preferred, out user)))
+        {
+            uint session = WTSGetActiveConsoleSessionId();
+            if (session == 0xFFFFFFFF || !WTSQueryUserToken(session, out user)) return;   // nobody signed in yet
+        }
         try
         {
             // The elevated half of an administrator's token; a standard user can't run ThrottleStop.
@@ -469,20 +496,39 @@ internal static class ThrottleStopAddon
             IntPtr run = user;
             if (GetTokenInformation(user, 19 /* TokenLinkedToken */, linked, linked.Length, out size))
                 run = token = IntPtr.Size == 8 ? (IntPtr)BitConverter.ToInt64(linked, 0) : (IntPtr)BitConverter.ToInt32(linked, 0);
+            else
+            {
+                // No linked token: UAC is off (fine if the user is an administrator) or a standard user
+                // is signed in, who can't run ThrottleStop: then don't try every few minutes.
+                var elevated = new byte[4];
+                if (!GetTokenInformation(user, 20 /* TokenElevation */, elevated, 4, out size) || BitConverter.ToInt32(elevated, 0) == 0)
+                {
+                    if (!standardUserLogged) TouchBarLog.Write("ThrottleStop add-on: the signed-in user isn't an administrator; ThrottleStop needs one.");
+                    standardUserLogged = true;
+                    return;
+                }
+            }
+            standardUserLogged = false;
+            // The user's own environment (TEMP, profile), not SYSTEM's.
+            if (!CreateEnvironmentBlock(out env, run, false)) env = IntPtr.Zero;
             var si = new STARTUPINFO { cb = Marshal.SizeOf(typeof(STARTUPINFO)), lpDesktop = @"WinSta0\Default" };
             PROCESS_INFORMATION pi;
             string command = "\"" + Application.ExecutablePath + "\" --throttlestop run --quiet";
-            if (!CreateProcessAsUser(run, null, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000000 /* CREATE_NO_WINDOW */, IntPtr.Zero, Folder, ref si, out pi))
+            if (!CreateProcessAsUser(run, null, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000000 /* CREATE_NO_WINDOW */ | (env != IntPtr.Zero ? 0x400u /* CREATE_UNICODE_ENVIRONMENT */ : 0), env, Folder, ref si, out pi))
                 throw new InvalidOperationException("Could not start the add-on in the user's session (" + Marshal.GetLastWin32Error() + ").");
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
         }
         finally
         {
+            if (env != IntPtr.Zero) DestroyEnvironmentBlock(env);
             if (token != IntPtr.Zero) CloseHandle(token);
             CloseHandle(user);
         }
     }
+    private static bool standardUserLogged;
+    [DllImport("userenv.dll", SetLastError = true)] private static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
+    [DllImport("userenv.dll")] private static extern bool DestroyEnvironmentBlock(IntPtr env);
     [DllImport("kernel32.dll")] private static extern uint WTSGetActiveConsoleSessionId();
     [DllImport("wtsapi32.dll", SetLastError = true)] private static extern bool WTSQueryUserToken(uint session, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(IntPtr token, int infoClass, byte[] info, int length, out int returned);

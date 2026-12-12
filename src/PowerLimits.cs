@@ -175,7 +175,7 @@ internal sealed class PowerLimitsService : IDisposable
     {
         if (powerUnit <= 0) throw new InvalidOperationException("The CPU power unit could not be read.");
         ulong v = ReadMsr(0x610);
-        if ((v >> 63) != 0) throw new InvalidOperationException("The firmware locked the power limits.");
+        if ((v >> 63) != 0) throw new FirmwareLockedException();
         ulong p1 = (ulong)Math.Round(pl1 / powerUnit) & 0x7FFF, p2 = (ulong)Math.Round(pl2 / powerUnit) & 0x7FFF;
         v = (v & ~0x7FFFUL) | p1 | (1UL << 15);
         v = (v & ~(0x7FFFUL << 32)) | (p2 << 32) | (1UL << 47);
@@ -234,7 +234,7 @@ internal sealed class PowerLimitsService : IDisposable
                         if (Math.Abs(s.Pl1 - wanted1) > 0.2 || Math.Abs(s.Pl2 - wanted2) > 0.2)
                         {
                             try { Write(wanted1, wanted2); }
-                            catch (InvalidOperationException) { wanted1 = wanted2 = 0; throw; }   // firmware lock: stop retrying every 10 s
+                            catch (FirmwareLockedException) { wanted1 = wanted2 = 0; throw; }   // firmware lock: stop retrying every 10 s (other failures, like a stale handle after wake, keep retrying)
                         }
                     }
                     if (tick % 2 == 0) WatchFirmware();
@@ -588,4 +588,9 @@ internal static class PowerClient
         catch (TimeoutException) { return new PowerState { Error = "The openbootcamp service is not running." }; }
         catch (Exception ex) { return new PowerState { Error = ex.Message }; }
     }
+}
+
+internal sealed class FirmwareLockedException : InvalidOperationException
+{
+    internal FirmwareLockedException() : base("The firmware locked the power limits.") { }
 }

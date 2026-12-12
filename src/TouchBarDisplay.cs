@@ -91,6 +91,8 @@ internal static class TouchBarDisplay
     }
 
     // Encodes into an existing frame buffer of FrameBytes, with one bulk copy of the bitmap.
+    [ThreadStatic] private static byte[] scratch;
+
     internal static void Encode(Bitmap image, byte[] frame)
     {
         if (image.Width != Width || image.Height != Height)
@@ -102,7 +104,9 @@ internal static class TouchBarDisplay
         try
         {
             int stride = Math.Abs(data.Stride);
-            var pixels = new byte[stride * Height];
+            // One scratch buffer per thread (about 390 KB) instead of a new large-object array every frame.
+            byte[] pixels = scratch;
+            if (pixels == null || pixels.Length < stride * Height) scratch = pixels = new byte[stride * Height];
             // Copy row by row so a bottom-up bitmap (negative stride) is handled the same way.
             for (int y = 0; y < Height; y++)
                 Marshal.Copy(data.Scan0 + y * data.Stride, pixels, y * stride, Width * 3);

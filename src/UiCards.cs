@@ -5,8 +5,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("openbootcamp")]
 [assembly: System.Reflection.AssemblyProduct("openbootcamp")]
-[assembly: System.Reflection.AssemblyVersion("0.4.5.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.4.5.0")]
+[assembly: System.Reflection.AssemblyVersion("0.4.6.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.4.6.0")]
 
 // Tools: System check: one row per piece of setup, green when it works, amber with the reason when not.
 internal sealed class CheckList : Control
@@ -351,7 +351,12 @@ internal sealed partial class ControlPanel
                 }
                 if (!recovered.WaitOne(60000)) continue;
                 string[] result;
-                try { result = System.IO.File.ReadAllText(WifiRecovery.ResultPath).Split('\n'); }
+                try
+                {
+                    // Not an old result left from earlier (another user's session saw it, or the app just started).
+                    if (DateTime.UtcNow - System.IO.File.GetLastWriteTimeUtc(WifiRecovery.ResultPath) > TimeSpan.FromMinutes(5)) continue;
+                    result = System.IO.File.ReadAllText(WifiRecovery.ResultPath).Split('\n');
+                }
                 catch (Exception) { continue; }
                 bool ok = result[0] == "ok", busy = result[0] == "busy";
                 try

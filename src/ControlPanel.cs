@@ -45,7 +45,7 @@ internal sealed partial class ControlPanel : Form
     private bool coolingReady;
     private CoolingReading lastCoolingReading;
     private bool coolingNeedsAdmin;
-    private bool closeAfterFanStop;
+    private bool closeAfterFanStop, refreshStarted;
     private int fanMode;
     private int pendingFanMode = -1;
     private ProcessorPower power;
@@ -549,6 +549,8 @@ internal sealed partial class ControlPanel : Form
         y += 32 + 14;
 
         refreshTimer = new Timer { Interval = 3000 };
+        // Don't wake every 3 s for the app's whole life in the tray.
+        VisibleChanged += delegate { if (refreshStarted) refreshTimer.Enabled = Visible; };
         refreshTimer.Tick += async delegate
         {
             if (!Visible || ticking) return;   // hidden in the tray, or the last refresh is still running
@@ -566,36 +568,12 @@ internal sealed partial class ControlPanel : Form
         return y;
     }
 
-    private void ShowSettingsMenu(Control anchor)
-    {
-        var menu = new ContextMenuStrip();
-        var login = new ToolStripMenuItem("Start openbootcamp on login") { Checked = StartsOnLogin(), Enabled = !preview };
-        login.Click += delegate { SetStartOnLogin(!login.Checked); };
-        var refresh = new ToolStripMenuItem("Auto-refresh fan readings") { Checked = autoRefreshCooling };
-        refresh.Click += delegate { autoRefreshCooling = !autoRefreshCooling; };
-        menu.Items.Add(login);
-        menu.Items.Add(refresh);
-        var bootcamp = new ToolStripMenuItem("Block Apple Boot Camp app") { Checked = BlockBootCamp, Enabled = !preview,
-            ToolTipText = "Closes Bootcamp.exe (the Boot Camp tray app) while openbootcamp runs. Turn off if you use it for keyboard backlight or function-key settings." };
-        bootcamp.Click += delegate { BlockBootCamp = !bootcamp.Checked; if (BlockBootCamp) CloseConflictingApps(false); };
-        menu.Items.Add(bootcamp);
-        // Last known state, refreshed in the background, so the menu opens at once.
-        bool? wifiOn = wifiRecoveryState;
-        System.Threading.Tasks.Task.Run(() => { wifiRecoveryState = PowerClient.WifiRecovery(null); });
-        var wifi = new ToolStripMenuItem("Fix Wi-Fi automatically") { Checked = wifiOn == true, Enabled = !preview && wifiOn.HasValue,
-            ToolTipText = wifiOn.HasValue ? "When the Wi-Fi driver stops responding, restart the adapter and show a notification." : "Needs the openbootcamp service." };
-        wifi.Click += delegate { bool on = !wifi.Checked; wifiRecoveryState = on; System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(on)); };
-        menu.Items.Add(wifi);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(KeepAwake.MenuItem());
-        menu.Show(anchor, new Point(0, anchor.Height));
-    }
-
     private static void KeepAwakeMenu(Control anchor)
     {
         var menu = new ContextMenuStrip();
         var items = KeepAwake.MenuItem().DropDownItems;
         while (items.Count > 0) menu.Items.Add(items[0]);   // moving an item removes it from the source
+        menu.Closed += delegate { menu.BeginInvoke((Action)menu.Dispose); };   // one menu per right-click: free it
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 
@@ -682,7 +660,8 @@ internal sealed partial class ControlPanel : Form
         System.Threading.Tasks.Task.Run(() => { wifiRecoveryState = PowerClient.WifiRecovery(null); });
         UpdateCoolingUi();
         await RefreshTdp();
-        refreshTimer.Start();
+        refreshStarted = true;
+        refreshTimer.Enabled = Visible;
         var battery = UpdateBattery();
         var touch = ReadTouchBarBrightness();
         var touchStart = StartTouchBar();
@@ -1136,7 +1115,7 @@ internal sealed partial class ControlPanel : Form
         // Rebuilt on every open so Keep awake shows its current state and time left.
         menu.Opening += delegate
         {
-            menu.Items.Clear();
+            while (menu.Items.Count > 0) menu.Items[0].Dispose();   // disposing removes it; Clear() would leak them
             menu.Items.Add("Open openbootcamp", null, delegate { OpenFromTray(); });
             menu.Items.Add(KeepAwake.MenuItem());
             menu.Items.Add(new ToolStripSeparator());
@@ -1167,7 +1146,10 @@ internal sealed partial class ControlPanel : Form
         WindowState = FormWindowState.Normal;
         // Open just above the notification area, like a tray flyout.
         Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
-        Location = new Point(area.Right - Width - Theme.Si(12), area.Bottom - Height - Theme.Si(12));
+        // Keep the whole window, title bar included, on that screen (a shorter second monitor, a top taskbar).
+        if (Height > area.Height) Height = area.Height;
+        Location = new Point(Math.Max(area.Left, area.Right - Width - Theme.Si(12)),
+            Math.Max(area.Top, area.Bottom - Height - Theme.Si(12)));
         TopMost = true;
         TopMost = false;
         Activate();
@@ -1201,6 +1183,7 @@ internal sealed partial class ControlPanel : Form
                 return;
             }
             closeAfterFanStop = true;
+            quitting = true;   // the Close() after the fans are restored must exit, not hide to the tray
             fanStatus.Text = "Restoring automatic fan control before quitting…";
             e.Cancel = true;
         }

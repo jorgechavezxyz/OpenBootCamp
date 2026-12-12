@@ -2,7 +2,7 @@
 ; Output: outputs\dist\openbootcamp-setup-<version>.exe
 
 #define AppName "openbootcamp"
-#define AppVersion "0.4.5"
+#define AppVersion "0.4.6"
 #define AppExe "openbootcamp.exe"
 #define Root ".."
 #define Out "..\.."
@@ -290,13 +290,23 @@ begin
   end;
 end;
 
+// "sc stop" returns at once and the service can take several seconds to end (it finishes a
+// running Wi-Fi restart first): "net stop" waits, and a service still running is ended.
+procedure StopService;
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\net.exe'), 'stop T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /FI "SERVICES eq T2TouchBar"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Code: Integer;
 begin
   if CurStep = ssInstall then
     // Stop the old service so openbootcamp.exe can be replaced.
-    Exec(ExpandConstant('{sys}\sc.exe'), 'stop T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    StopService;
   if CurStep = ssPostInstall then
   begin
     if WizardIsTaskSelected('appledrivers') then
@@ -334,7 +344,7 @@ begin
     if RegGetSubkeyNames(HKU, '', Users) then
       for I := 0 to GetArrayLength(Users) - 1 do
         RegDeleteValue(HKU, Users[I] + '\Software\Microsoft\Windows\CurrentVersion\Run', '{#AppName}');
-    Exec(ExpandConstant('{sys}\sc.exe'), 'stop T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    StopService;
     Exec(ExpandConstant('{sys}\sc.exe'), 'delete T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
     // The driver-only setup registered AppleSMC from our folder: remove that service with us.
     // Only if the service still runs our copy: a later Macs Fan Control install owns it again.

@@ -73,7 +73,10 @@ internal static class FanBoostWorker
         long parentStart;
         if ((args.Length != 3 && args.Length != 19) || !Int32.TryParse(args[1], out parentId) || !Int64.TryParse(args[2], out parentStart)
             || !Console.IsInputRedirected || !Console.IsOutputRedirected)
+        {
+            if (Console.IsOutputRedirected) Console.WriteLine("error Invalid fan worker arguments.");
             return 2;
+        }
 
         try
         {
