@@ -77,7 +77,7 @@ internal static class MacModels
             .Measured(47, 90, Nbc + "Apple-MacBook-Pro-15-2018-2-9-GHz-i9-Vega-20-Laptop-Review.423029.0.html");
         Add("MacBookPro15,3", "MacBook Pro (15-inch, Vega graphics, 2018–2019)", 2, true, true, true, CpuClass.H45, true)
             .Measured(47, 90, Nbc + "Apple-MacBook-Pro-15-2018-2-9-GHz-i9-Vega-20-Laptop-Review.423029.0.html");
-        // MBP 13 2018 i5-8259U: 48–49 W for ~5 s, then 20–40 W (31 W steady in Windows).
+        // MBP 13 2018 i5-8259U: 48–49 W for ~5 s, then 20–40 W in macOS; 31 W steady in Notebookcheck's Windows test.
         Add("MacBookPro15,2", "MacBook Pro (13-inch, 2018–2019, four Thunderbolt 3 ports)", 2, true, true, true, CpuClass.U28, true)
             .Measured(31, 49, Nbc + "Apple-MacBook-Pro-13-2018-Touch-Bar-i5-Laptop-Review.316648.0.html");
         // MBP 13 2019 two ports i5-8257U: ~40 W burst, 27–29 W sustained. The 2020 two-port model has the same CPU and chassis.
@@ -85,9 +85,9 @@ internal static class MacModels
             .Measured(28, 40, Nbc + "Apple-MacBook-Pro-13-2019-Entry-Level-Pro-with-Touch-Bar-in-review.452940.0.html");
         Add("MacBookPro16,3", "MacBook Pro (13-inch, 2020, two Thunderbolt 3 ports)", 1, true, true, true, CpuClass.U15, true)
             .Measured(28, 40, Nbc + "Apple-MacBook-Pro-13-2019-Entry-Level-Pro-with-Touch-Bar-in-review.452940.0.html");
-        // MBP 13 2020 i5-1038NG7: levels off at ~33 W; cooling handles ~35 W. No burst figure.
+        // MBP 13 2020 i5-1038NG7: "3.3 GHz at 35 W" sustained (33 W was the 2019 model). No burst figure.
         Add("MacBookPro16,2", "MacBook Pro (13-inch, 2020, four Thunderbolt 3 ports)", 2, true, true, true, CpuClass.U28, true)
-            .Measured(33, 0, Nbc + "MacBook-Pro-13-2020-in-Review-Apple-s-subnotebook-only-gets-the-mandatory-update.467617.0.html");
+            .Measured(35, 0, Nbc + "MacBook-Pro-13-2020-in-Review-Apple-s-subnotebook-only-gets-the-mandatory-update.467617.0.html");
         // MBP 16 2019: Notebookcheck gives only whole-system power, no CPU package figure.
         Add("MacBookPro16,1", "MacBook Pro (16-inch, 2019)", 2, true, true, true, CpuClass.H45, true);
         Add("MacBookPro16,4", "MacBook Pro (16-inch, Radeon Pro 5600M, 2019)", 2, true, true, true, CpuClass.H45, true);
@@ -128,7 +128,7 @@ internal static class MacModels
             .Measured(47, 63, Nbc + "Apple-MacBook-Pro-Retina-15-Mid-2015-Review.144402.0.html");
         // MBP 13 2015 i5-5257U: "clearly below 20 W" in Cinebench (no exact figure).
         Add("MacBookPro12,1", "MacBook Pro (Retina, 13-inch, Early 2015)", 1, false, false, true, CpuClass.U28, false);
-        // Air 2015 i7-5650U: ~22 W max, exceeds its 15 W TDP by 5–7 W permanently.
+        // Air 2015 i7-5650U: ~22 W max; stays 5–7 W over its 15 W TDP (21 W is the middle of that, not a direct reading).
         Add("MacBookAir7,2", "MacBook Air (13-inch, 2015–2017)", 1, false, false, true, CpuClass.U15, false)
             .Measured(21, 22, Nbc + "Apple-MacBook-Air-13-2015-Notebook-Review.144375.0.html");
         Add("MacBookAir7,1", "MacBook Air (11-inch, 2015)", 1, false, false, true, CpuClass.U15, false);
