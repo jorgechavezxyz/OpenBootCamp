@@ -674,6 +674,7 @@ internal sealed class TouchBarHost : IDisposable
         {
             try
             {
+                if (action == TouchBarActions.KeyboardSlider) return KeyboardBacklight.Level;
                 return action == TouchBarActions.VolumeSlider ? SystemVolume.Read() : DisplayBrightness.Read() / 100f;
             }
             catch (Exception ex)
@@ -713,6 +714,7 @@ internal sealed class TouchBarHost : IDisposable
                 try
                 {
                     if (a == TouchBarActions.VolumeSlider) SystemVolume.Set(v);
+                    else if (a == TouchBarActions.KeyboardSlider) KeyboardBacklight.Set(v);
                     else DisplayBrightness.Set((int)Math.Round(v * 100));
                 }
                 catch (Exception ex) { Trace.WriteLine("Slider write: " + ex.Message); }

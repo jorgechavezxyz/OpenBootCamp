@@ -12,6 +12,7 @@ internal static class TouchBarIcons
         switch (action)
         {
             case TouchBarActions.BrightnessDown: case TouchBarActions.BrightnessUp: case TouchBarActions.BrightnessSlider:
+            case TouchBarActions.KeyboardDown: case TouchBarActions.KeyboardUp: case TouchBarActions.KeyboardSlider:
             case TouchBarActions.VolumeDown: case TouchBarActions.VolumeUp: case TouchBarActions.VolumeSlider: case TouchBarActions.Mute:
             case TouchBarActions.PlayPause: case TouchBarActions.Previous: case TouchBarActions.Next:
             case TouchBarActions.Search: case TouchBarActions.Lock:
@@ -40,6 +41,13 @@ internal static class TouchBarIcons
                 case TouchBarActions.BrightnessUp:
                 case TouchBarActions.BrightnessSlider:
                     Sun(g, brush, pen, P, u, 3.4f, 6.0f, 8.4f);
+                    break;
+                case TouchBarActions.KeyboardDown:
+                    KeyboardLight(g, brush, pen, P, 3);
+                    break;
+                case TouchBarActions.KeyboardUp:
+                case TouchBarActions.KeyboardSlider:
+                    KeyboardLight(g, brush, pen, P, 5);
                     break;
                 case TouchBarActions.Mute:
                     Speaker(g, brush, P);
@@ -118,6 +126,32 @@ internal static class TouchBarIcons
         p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
         p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
         p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    // A key with light rising from it: a rounded bar for the keyboard and rays fanning above it
+    // (3 short ones for "down", 5 for "up" and the slider).
+    private static void KeyboardLight(Graphics g, Brush brush, Pen pen, Func<float, float, PointF> P, int rays)
+    {
+        PointF a = P(4.5f, 13f), b = P(13.5f, 16f);
+        using (GraphicsPath key = Rounded(new RectangleF(a.X, a.Y, b.X - a.X, b.Y - a.Y), (b.Y - a.Y) / 2))
+            g.FillPath(brush, key);
+        float cx = 9f, cy = 11f, inner = 3.2f, outer = rays == 3 ? 6f : 8.2f;
+        for (int i = 0; i < rays; i++)
+        {
+            double angle = Math.PI * (rays == 3 ? 0.5 + (i - 1) * 0.3 : 0.15 + i * 0.175);
+            float dx = (float)Math.Cos(angle), dy = (float)Math.Sin(angle);
+            g.DrawLine(pen, P(cx - dx * inner, cy - dy * inner), P(cx - dx * outer, cy - dy * outer));
+        }
+    }
+
+    private static GraphicsPath Rounded(RectangleF r, float radius)
+    {
+        var p = new GraphicsPath();
+        float d = radius * 2;
+        p.AddArc(r.Left, r.Top, d, d, 90, 180);
+        p.AddArc(r.Right - d, r.Top, d, d, 270, 180);
         p.CloseFigure();
         return p;
     }

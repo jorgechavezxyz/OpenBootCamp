@@ -12,6 +12,9 @@ copy /y "%ROOT%\third-party\NAudio\NAudio.Wasapi.dll" "%~dp0bin\" >nul
  /reference:System.ServiceProcess.dll /reference:"%ROOT%\third-party\HidSharp\HidSharp.dll" ^
  /reference:"%WINDIR%\Microsoft.NET\assembly\GAC_MSIL\netstandard\v4.0_2.0.0.0__cc7b13ffcd2ddd51\netstandard.dll" ^
  /reference:"%ROOT%\third-party\NAudio\NAudio.Core.dll" /reference:"%ROOT%\third-party\NAudio\NAudio.Wasapi.dll" ^
+ /reference:"%WINDIR%\System32\WinMetadata\Windows.Devices.winmd" /reference:"%WINDIR%\System32\WinMetadata\Windows.Foundation.winmd" ^
+ /reference:"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\System.Runtime.WindowsRuntime.dll" ^
+ /reference:"%WINDIR%\Microsoft.NET\assembly\GAC_MSIL\System.Runtime\v4.0_4.0.0.0__b03f5f7f11d50a3a\System.Runtime.dll" ^
  "%ROOT%\src\*.cs" "%~dp0Tests.cs"
 if errorlevel 1 exit /b 100
 "%~dp0bin\tests.exe"

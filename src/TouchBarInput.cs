@@ -130,7 +130,8 @@ internal static class TouchBarActions
     internal const int None = 0, Esc = 1, Mute = 2, VolumeDown = 3, VolumeUp = 4, PlayPause = 5, Previous = 6, Next = 7,
         F1 = 8, F12 = 19, TaskView = 20, Search = 21, Desktop = 22, Calculator = 23, Screenshot = 24, LegacyLast = 24,
         BrightnessDown = 25, BrightnessUp = 26, VolumeSlider = 27, BrightnessSlider = 28, Lock = 29, Emoji = 30,
-        Notifications = 31, Clock = 32, Battery = 33, Open = 34, Shortcut = 35, FnLayer = 36, App = 37, Website = 38;
+        Notifications = 31, Clock = 32, Battery = 33, Open = 34, Shortcut = 35, FnLayer = 36, App = 37, Website = 38,
+        KeyboardDown = 39, KeyboardUp = 40, KeyboardSlider = 41;
 
     private static readonly ushort[] Keys = { 0, 0x1B, 0xAD, 0xAE, 0xAF, 0xB3, 0xB1, 0xB0,
         0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B };
@@ -139,19 +140,22 @@ internal static class TouchBarActions
         "F7", "F8", "F9", "F10", "F11", "F12",
         "Task View", "Search", "Show Desktop", "Calculator", "Screenshot",
         "Brightness down", "Brightness up", "Volume slider", "Brightness slider", "Lock", "Emoji",
-        "Notifications", "Clock", "Battery", "Open", "Shortcut", "Function keys", "openbootcamp", "Website" };
+        "Notifications", "Clock", "Battery", "Open", "Shortcut", "Function keys", "openbootcamp", "Website",
+        "Keyboard brightness down", "Keyboard brightness up", "Keyboard brightness slider" };
 
     // Short captions and Segoe MDL2 glyphs for drawing keys (null glyph = text-only key).
     internal static readonly string[] Captions = { "Space", "esc", "Mute", "Volume –", "Volume +", "Play / Pause",
         "Previous", "Next", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
         "Task View", "Search", "Desktop", "Calculator", "Screenshot",
         "Brightness –", "Brightness +", "Volume Slider", "Brightness Slider", "Lock", "Emoji",
-        "Notifications", "Clock", "Battery", "Open…", "Shortcut…", "fn", "openbootcamp", "Website…" };
+        "Notifications", "Clock", "Battery", "Open…", "Shortcut…", "fn", "openbootcamp", "Website…",
+        "Keyboard –", "Keyboard +", "Keyboard Slider" };
     internal static readonly string[] Glyphs = { null, null, "", "", "", "",
         "", "", null, null, null, null, null, null, null, null, null, null, null, null,
         "", "", "", "", "",
         "", "", "", "", "", "",
-        "", "\uE823", "", "", "", null, null, "\uE774" };
+        "", "\uE823", "", "", "", null, null, "\uE774",
+        "\uE765", "\uE765", "\uE765" };
 
     private const ushort Win = 0x5B, Shift = 0x10;
     private static readonly Dictionary<int, ushort[]> Combos = new Dictionary<int, ushort[]>
@@ -173,8 +177,8 @@ internal static class TouchBarActions
         switch (action)
         {
             case None: return TouchBarKind.Blank;
-            case VolumeDown: case VolumeUp: case BrightnessDown: case BrightnessUp: return TouchBarKind.Repeat;
-            case VolumeSlider: case BrightnessSlider: return TouchBarKind.Slider;
+            case VolumeDown: case VolumeUp: case BrightnessDown: case BrightnessUp: case KeyboardDown: case KeyboardUp: return TouchBarKind.Repeat;
+            case VolumeSlider: case BrightnessSlider: case KeyboardSlider: return TouchBarKind.Slider;
             case Clock: case Battery: return TouchBarKind.Widget;
             case FnLayer: return TouchBarKind.Layer;
             default: return TouchBarKind.Tap;
@@ -211,6 +215,8 @@ internal static class TouchBarActions
             case Lock: LockWorkStation(); return;
             case BrightnessDown: DisplayBrightness.Step(-6); return;
             case BrightnessUp: DisplayBrightness.Step(6); return;
+            case KeyboardDown: KeyboardBacklight.Step(-1 / 16f); return;
+            case KeyboardUp: KeyboardBacklight.Step(1 / 16f); return;
             case Open: if (!String.IsNullOrEmpty(argument)) Start(argument); return;
             case Website: { string url = SiteIcons.Normalize(argument); if (url != null) Start(url); return; }
             case Shortcut:

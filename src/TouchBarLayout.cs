@@ -65,13 +65,14 @@ internal sealed class TouchBarLayout
     internal readonly SortedDictionary<string, List<TouchBarKey>> Apps = new SortedDictionary<string, List<TouchBarKey>>(StringComparer.OrdinalIgnoreCase);
     internal bool PartialUpdates;
 
-    internal static readonly int[] SystemPreset = { TouchBarActions.Esc, TouchBarActions.BrightnessSlider, TouchBarActions.VolumeSlider,
+    internal static readonly int[] SystemPreset = { TouchBarActions.Esc, TouchBarActions.BrightnessSlider, TouchBarActions.KeyboardSlider, TouchBarActions.VolumeSlider,
         TouchBarActions.Mute, TouchBarActions.Previous, TouchBarActions.PlayPause, TouchBarActions.Next, TouchBarActions.App };
     internal static readonly int[] FunctionPreset = { 1, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };
 
     internal static TouchBarLayout Default()
     {
         var layout = new TouchBarLayout { Main = TouchBarKey.List(SystemPreset), Fn = TouchBarKey.List(FunctionPreset) };
+        if (!KeyboardLightWorks()) layout.Main.RemoveAll(k => k.Action == TouchBarActions.KeyboardSlider);
         if (MacModels.PhysicalEscape)
         {
             // 16-inch 2019 and 13-inch 2020 have a real esc key: macOS leaves it off the Touch Bar.
@@ -125,7 +126,33 @@ internal sealed class TouchBarLayout
     {
         if (new FileInfo(path).Length > 256 * 1024)
             throw new InvalidDataException("The Touch Bar layout file is too large.");
-        return Parse(File.ReadAllLines(path, Encoding.UTF8));
+        TouchBarLayout layout = Parse(File.ReadAllLines(path, Encoding.UTF8));
+        AddKeyboardSlider(layout);
+        return layout;
+    }
+
+    private static bool KeyboardLightWorks()
+    {
+        try { return KeyboardBacklight.Available; } catch (Exception) { return false; }
+    }
+
+    // A main row still exactly as the default was before the keyboard brightness slider existed
+    // (with or without esc) gets it, next to screen brightness as on macOS. Edited rows are left alone.
+    private static void AddKeyboardSlider(TouchBarLayout layout)
+    {
+        if (layout.Main == null) return;
+        int[] old = { TouchBarActions.Esc, TouchBarActions.BrightnessSlider, TouchBarActions.VolumeSlider,
+            TouchBarActions.Mute, TouchBarActions.Previous, TouchBarActions.PlayPause, TouchBarActions.Next, TouchBarActions.App };
+        int skip = layout.Main.Count == old.Length - 1 ? 1 : 0;   // the physical-esc variant
+        if (layout.Main.Count != old.Length - skip) return;
+        for (int i = 0; i < layout.Main.Count; i++)
+        {
+            TouchBarKey k = layout.Main[i];
+            if (k.Action != old[i + skip] || !String.IsNullOrEmpty(k.Label) || !String.IsNullOrEmpty(k.Argument)) return;
+        }
+        if (!KeyboardLightWorks()) return;
+        int at = layout.Main.FindIndex(k => k.Action == TouchBarActions.BrightnessSlider) + 1;
+        layout.Main.Insert(at, TouchBarKey.List(new[] { TouchBarActions.KeyboardSlider })[0]);
     }
 
     internal static TouchBarLayout Parse(string[] lines)
@@ -568,6 +595,7 @@ internal static class TouchBarRenderer
         switch (key.Action)
         {
             case TouchBarActions.BrightnessDown: case TouchBarActions.BrightnessUp: case TouchBarActions.BrightnessSlider:
+            case TouchBarActions.KeyboardDown: case TouchBarActions.KeyboardUp: case TouchBarActions.KeyboardSlider:
             case TouchBarActions.VolumeDown: case TouchBarActions.VolumeUp: case TouchBarActions.VolumeSlider: case TouchBarActions.Mute:
                 return true;
         }

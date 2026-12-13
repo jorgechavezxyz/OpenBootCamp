@@ -288,6 +288,7 @@ internal sealed partial class ControlPanel : Form
             ListenForShow();
             StartAppGuard();
             AppRecovery.Start(this);
+            KeyboardBacklight.Restore();
         }
         Shown += async delegate
         {
@@ -1254,6 +1255,7 @@ internal sealed partial class ControlPanel : Form
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == ResumeAutomatic)
         {
             ResumeTouchBar();
+            KeyboardBacklight.Restore();
             BeginInvoke((Action)(async () =>
             {
                 try { await AfterResume(); }

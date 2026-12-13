@@ -232,7 +232,8 @@ internal sealed partial class ControlPanel
     private static readonly int[] AvailableItems =
     {
         TouchBarActions.Esc, TouchBarActions.Mute, TouchBarActions.VolumeDown, TouchBarActions.VolumeUp, TouchBarActions.VolumeSlider, TouchBarActions.PlayPause,
-        TouchBarActions.Previous, TouchBarActions.Next, TouchBarActions.BrightnessDown, TouchBarActions.BrightnessUp, TouchBarActions.BrightnessSlider, TouchBarActions.Search, TouchBarActions.App,
+        TouchBarActions.Previous, TouchBarActions.Next, TouchBarActions.BrightnessDown, TouchBarActions.BrightnessUp, TouchBarActions.BrightnessSlider,
+        TouchBarActions.KeyboardDown, TouchBarActions.KeyboardUp, TouchBarActions.KeyboardSlider, TouchBarActions.Search, TouchBarActions.App,
         TouchBarActions.TaskView, TouchBarActions.Desktop, TouchBarActions.Calculator, TouchBarActions.Screenshot, TouchBarActions.Lock, TouchBarActions.Emoji,
         TouchBarActions.Notifications, TouchBarActions.Clock, TouchBarActions.Battery, TouchBarActions.Open, TouchBarActions.Website, TouchBarActions.Shortcut, TouchBarActions.FnLayer,
         TouchBarActions.None, -1
