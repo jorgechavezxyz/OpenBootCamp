@@ -211,8 +211,16 @@ function Install-PrecisionTouchpadCore([string] $model) {
     New-Item -ItemType Directory -Force $folder | Out-Null
     $zip = Join-Path $folder 'drivers.zip'
     Write-Step 'Checking the trackpad for precision touchpad support...'
-    (New-Object Net.WebClient).DownloadFile($PrecisionUrl, $zip)
-    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $PrecisionHash) { throw 'The precision touchpad driver did not match its pinned checksum.' }
+    # Official release first, then openbootcamp's mirror; either must match the pinned checksum.
+    $ok = $false
+    foreach ($url in @($PrecisionUrl, 'https://github.com/jorgechavezxyz/openbootcamp-mirror/releases/download/pinned/Drivers-amd64-ReleaseMSSigned.zip')) {
+        try {
+            (New-Object Net.WebClient).DownloadFile($url, $zip)
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -eq $PrecisionHash) { $ok = $true; break }
+            Write-Step "Checksum mismatch from $url"
+        } catch { Write-Step "Download failed from ${url}: $($_.Exception.Message)" }
+    }
+    if (-not $ok) { throw 'The precision touchpad driver could not be downloaded with its pinned checksum.' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $out = Join-Path $folder 'x'
     if (Test-Path $out) { Remove-Item -Recurse -Force $out }

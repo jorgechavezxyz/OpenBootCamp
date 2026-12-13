@@ -267,7 +267,11 @@ internal sealed partial class ControlPanel
 
         bool mfc = MfcSmc.Available();
         bool pawn = !CoolingHardware.DriverMissing() && CoolingHardware.FindModule() != null;
+        FanDriverHealth.Driver blocked = null;
+        if (!mfc && !pawn)
+            foreach (FanDriverHealth.Driver d in FanDriverHealth.Check()) if (d.Blocked) { blocked = d; break; }
         add(mfc || pawn, "Fan driver", mfc ? "Macs Fan Control SMC driver" : pawn ? "PawnIO (reading fans needs administrator rights)"
+            : blocked != null ? "Blocked by Windows: " + blocked.Name + " is " + blocked.Reason.Replace("Windows blocked the driver", "blocked") + ". Fans use Apple's automatic control."
             : "None: rerun the installer with the fan control driver ticked");
         if ((SystemInformation.PowerStatus.BatteryChargeStatus & BatteryChargeStatus.NoSystemBattery) == 0)
         {

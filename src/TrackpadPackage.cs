@@ -53,8 +53,7 @@ internal sealed class TrackpadPackage
 
     internal static void SaveCandidate(string path)
     {
-        byte[] data = CoolingSetup.Download(ReleaseUrl);
-        CoolingSetup.Verify(data, ReleaseHash, "Microsoft-signed Precision Touchpad archive");
+        byte[] data = CoolingSetup.DownloadPinned(ReleaseUrl, "Drivers-amd64-ReleaseMSSigned.zip", ReleaseHash, "Microsoft-signed Precision Touchpad archive");
         Save(path, temp => File.WriteAllBytes(temp, data));
     }
 

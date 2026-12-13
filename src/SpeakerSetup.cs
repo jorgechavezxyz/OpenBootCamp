@@ -142,8 +142,7 @@ internal static class SpeakerSetup
 
     private static void InstallApo()
     {
-        byte[] installer = CoolingSetup.Download(ApoUrl);
-        CoolingSetup.Verify(installer, ApoHash, "Equalizer APO installer");
+        byte[] installer = CoolingSetup.DownloadPinned(ApoUrl, "EqualizerAPO-x64-1.4.2.exe", ApoHash, "Equalizer APO installer");
         // Elevated temp folder (admin-only), so nothing unprivileged can swap the file.
         string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp", "openbootcamp-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);

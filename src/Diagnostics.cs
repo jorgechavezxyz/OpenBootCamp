@@ -270,8 +270,16 @@ internal sealed partial class ControlPanel
         string touchLine = Probes.TouchBar(probes, touchBarPath);
         probes.AppendLine();
         Probes.Hardware(probes);
+        var problems = new List<string>();
+        FanDriverHealth.Report(probes, problems);
 
         var s = new StringBuilder();
+        if (problems.Count > 0)
+        {
+            s.AppendLine("=== Problems found ===");
+            foreach (string p in problems) s.AppendLine("! " + p);
+            s.AppendLine();
+        }
         s.AppendLine("=== Summary ===");
         s.AppendLine("Mac:        " + (MacModels.Current != null ? MacModels.Current.Id + " · " + MacModels.Current.Name : model));
         s.AppendLine("App:        openbootcamp " + Application.ProductVersion);

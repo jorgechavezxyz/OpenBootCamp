@@ -52,13 +52,11 @@ internal static class SpeakerTuning
     {
         string[] p;
         if (!Profiles.TryGetValue(model, out p)) throw new NotSupportedException("No speaker profile for " + model + ".");
-        byte[] graph = CoolingSetup.Download(Base + p[0] + "/graph.json");
-        CoolingSetup.Verify(graph, p[1].ToUpperInvariant(), "speaker profile");
+        byte[] graph = CoolingSetup.DownloadPinned(Base + p[0] + "/graph.json", "kait2en-" + p[0] + "-graph.json", p[1].ToUpperInvariant(), "speaker profile");
         string fir = null;
         if (p[2] != null)
         {
-            byte[] wav = CoolingSetup.Download(Base + p[0] + "/XTC-side-48k.wav");
-            CoolingSetup.Verify(wav, p[2].ToUpperInvariant(), "speaker crosstalk filter");
+            byte[] wav = CoolingSetup.DownloadPinned(Base + p[0] + "/XTC-side-48k.wav", "kait2en-" + p[0] + "-XTC-side-48k.wav", p[2].ToUpperInvariant(), "speaker crosstalk filter");
             fir = "openbootcamp-speakers-" + p[0] + "-side.wav";
             File.WriteAllBytes(Path.Combine(folder, fir), wav);
         }

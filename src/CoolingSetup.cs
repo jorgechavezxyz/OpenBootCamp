@@ -23,7 +23,7 @@ internal static class CoolingSetup
         if (CoolingHardware.FindModule() == null)
         {
             progress("Downloading and verifying the Apple T2 module…");
-            SaveModule(Download(ArchiveUrl), Cache);
+            SaveModule(DownloadPinned(ArchiveUrl, "release_0_2_12.zip", ArchiveHash, "PawnIO.Modules archive"), Cache);
         }
 
         if (CoolingHardware.DriverMissing())
@@ -100,6 +100,33 @@ internal static class CoolingSetup
             try { File.Delete(path); Directory.Delete(folder); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    // Fallback copies of pinned third-party files (github.com/jorgechavezxyz/openbootcamp-mirror),
+    // used only when the official download fails or doesn't match. Same checksum either way.
+    internal const string Mirror = "https://github.com/jorgechavezxyz/openbootcamp-mirror/releases/download/pinned/";
+
+    // Official source first, then the mirror; returns only data matching the pinned SHA-256.
+    internal static byte[] DownloadPinned(string url, string mirrorName, string expected, string description)
+    {
+        Exception first;
+        try
+        {
+            byte[] data = Download(url);
+            Verify(data, expected, description);
+            return data;
+        }
+        catch (Exception ex) { first = ex; }
+        try
+        {
+            byte[] data = Download(Mirror + mirrorName);
+            Verify(data, expected, description);
+            return data;
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException("Couldn't download the " + description + " (" + first.Message.TrimEnd('.') + "; mirror: " + ex.Message.TrimEnd('.') + ").", ex);
         }
     }
 
