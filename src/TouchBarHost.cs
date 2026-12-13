@@ -42,6 +42,12 @@ internal sealed class TouchBarHost : IDisposable
     private const double OpenMs = 250, CloseMs = 200, PressMs = 0, ReleaseMs = 150;
     private const int CollapseDelay = 4000;
     private readonly Timer collapseTimer;
+    // While a volume or brightness slider is open, follows changes made elsewhere (Windows' own
+    // sliders, keys, other apps) so the bar always shows the real level.
+    private readonly Timer followTimer;
+    private const int FollowInterval = 250;
+    private int following;
+    private long lastSliderWrite;
     private static readonly Rectangle Bar = new Rectangle(0, 0, TouchBarDisplay.Width, TouchBarDisplay.Height);
     private bool forceFull, reconnect;
     private string status = "Starting the Touch Bar…";
@@ -70,6 +76,7 @@ internal sealed class TouchBarHost : IDisposable
         }, null, WidgetInterval, WidgetInterval);
         retryTimer = new Timer(delegate { lock (sync) reconnect = true; wake.Set(); });
         collapseTimer = new Timer(delegate { lock (sync) if (!touching) { expanded = -1; sliderAction = 0; } wake.Set(); });
+        followTimer = new Timer(delegate { FollowLevel(); });
         reconnect = true;
         renderThread = new Thread(RenderLoop) { IsBackground = true, Name = "Touch Bar renderer" };
         renderThread.Start();
@@ -254,6 +261,7 @@ internal sealed class TouchBarHost : IDisposable
                 if (x <= close.Right) { expanded = -1; return null; }   // × closes it
                 sliderAction = keys[expanded].Action;
                 sliderLevel = TouchBarRenderer.LevelAt(track, x);
+                lastSliderWrite = Environment.TickCount;
                 sliderWriter.Write(sliderAction, sliderLevel);
                 return null;
             }
@@ -280,6 +288,7 @@ internal sealed class TouchBarHost : IDisposable
                     wake.Set();
                 });
                 collapseTimer.Change(CollapseDelay, Timeout.Infinite);
+                followTimer.Change(FollowInterval, FollowInterval);
                 return null;
             case TouchBarKind.Repeat:
                 pressed = index;
@@ -303,6 +312,7 @@ internal sealed class TouchBarHost : IDisposable
             if (Math.Abs(level - sliderLevel) >= 0.004f)
             {
                 sliderLevel = level;
+                lastSliderWrite = Environment.TickCount;
                 sliderWriter.Write(sliderAction, level);
                 return true;
             }
@@ -329,6 +339,7 @@ internal sealed class TouchBarHost : IDisposable
         repeatTimer.Change(Timeout.Infinite, Timeout.Infinite);
         if (sliderAction != 0)
         {
+            lastSliderWrite = Environment.TickCount;
             sliderWriter.Write(sliderAction, sliderLevel);
             sliderAction = 0;
         }
@@ -607,12 +618,47 @@ internal sealed class TouchBarHost : IDisposable
         retryTimer.Dispose();
         SiteIcons.Changed -= IconArrived;
         collapseTimer.Dispose();
+        followTimer.Dispose();
         sliderWriter.Dispose();
         try { ownership.Release(); } catch (SemaphoreFullException) { }
         ownership.Dispose();
         if (userOwnership != null) userOwnership.Dispose();   // closing the last handle lets the service take over
         // wake is not disposed: timer and worker callbacks still running may Set() it, and a Set on a
         // disposed event would end the process. It is one small kernel object.
+    }
+
+    private void FollowLevel()
+    {
+        if (Interlocked.Exchange(ref following, 1) != 0) return;   // a slow read is still running
+        try
+        {
+            int action, index;
+            lock (sync)
+            {
+                if (disposed || expanded < 0 || expanded >= shown.Count)
+                {
+                    try { followTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch (ObjectDisposedException) { }
+                    return;
+                }
+                // While the finger is on the slider, or just after it set a level that Windows may
+                // not report yet, the finger decides.
+                if (touching || sliderAction != 0 || Environment.TickCount - lastSliderWrite < 1000) return;
+                index = expanded;
+                action = shown[index].Action;
+            }
+            if (TouchBarActions.Kind(action) != TouchBarKind.Slider) return;
+            float level = SliderWriter.Read(action);
+            lock (sync)
+            {
+                if (expanded != index || touching || sliderAction != 0 || Environment.TickCount - lastSliderWrite < 1000) return;
+                if (Math.Abs(level - sliderLevel) < 0.005f) return;
+                sliderLevel = level;
+                collapseTimer.Change(CollapseDelay, Timeout.Infinite);   // keep it open while the level moves
+            }
+            wake.Set();
+        }
+        catch (ObjectDisposedException) { }
+        finally { Interlocked.Exchange(ref following, 0); }
     }
 
     // Applies slider levels on a worker so slow WMI brightness calls never stall touch handling.
