@@ -184,6 +184,9 @@ internal sealed class TouchBarService : ServiceBase
                             // And catches a Wi-Fi device left in an error state that no event reported.
                             WifiRecovery w = wifi;
                             if (w != null) w.CheckDevice();
+                            // Speaker tuning dropped by a Windows or audio driver update: attach it again.
+                            try { SpeakerSetup.Repair(); }
+                            catch (Exception ex) { TouchBarLog.Write("Speaker tuning check: " + ex.Message); }
                         }
                         catch (Exception ex) { TouchBarLog.Write("Service check: " + ex.Message); }
                         finally { Interlocked.Exchange(ref repairing, 0); }   // a slow check never overlaps the next

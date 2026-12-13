@@ -82,6 +82,24 @@ internal static class SpeakerSetup
         }
     }
 
+    // Service check (start, wake, periodic): Windows updates and audio driver reinstalls rewrite
+    // the speakers' effect slots, which silently drops Equalizer APO. If tuning was on, attach it
+    // again. Never replaces another effect, and does nothing if tuning is off.
+    internal static void Repair()
+    {
+        if (!Installed) return;
+        string config = Path.Combine(Folder, @"config\config.txt");
+        if (!File.Exists(config) || !File.ReadAllText(config).Contains(Marker)) return;
+        if (!File.Exists(Path.Combine(Folder, @"config\openbootcamp-speakers.txt"))) return;
+        string ep = Speakers();
+        if (ep == null) return;
+        using (var fx = Registry.LocalMachine.OpenSubKey(Render + "\\" + ep + @"\FxProperties"))
+            if (fx != null && String.Equals(fx.GetValue(Fx + "5") as string, Sfx, StringComparison.OrdinalIgnoreCase)) return;
+        Attach(ep);
+        RestartAudio();
+        TouchBarLog.Write("Speaker tuning: attached Equalizer APO to the speakers again.");
+    }
+
     private static void On()
     {
         string model = MacModels.Identifier();
