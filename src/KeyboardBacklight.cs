@@ -72,6 +72,18 @@ internal static class KeyboardBacklight
     private static volatile bool lidClosed;
     internal static bool LidClosed { get { return lidClosed; } set { if (lidClosed == value) return; lidClosed = value; poke.Set(); } }
 
+    // After sleep the keyboard comes back at its own default level while lastWritten still holds
+    // ours, so nothing would be written. Forget it and apply again now and while the keyboard
+    // re-enumerates (it can take several seconds after wake).
+    internal static void Resumed()
+    {
+        var timers = new System.Collections.Generic.List<System.Threading.Timer>();
+        foreach (int delay in new[] { 0, 2000, 6000, 15000 })
+            timers.Add(new System.Threading.Timer(_ => { lock (gate) { lastWritten = -1; } poke.Set(); }, null, delay, System.Threading.Timeout.Infinite));
+        resumeTimers = timers;   // keep them alive until they fire
+    }
+    private static System.Collections.Generic.List<System.Threading.Timer> resumeTimers;
+
     internal static void Set(float level)
     {
         level = Clamp(level);

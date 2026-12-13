@@ -1323,6 +1323,8 @@ internal sealed partial class ControlPanel : Form
         const int Suspend = 0x0004;
         const int PowerStatusChange = 0x000A;
         const int ResumeAutomatic = 0x0012;
+        if (message.Msg == PowerBroadcast && (message.WParam.ToInt64() == ResumeAutomatic || message.WParam.ToInt64() == 0x0007))
+            KeyboardBacklight.Resumed();
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == ResumeAutomatic)
         {
             ResumeTouchBar();
