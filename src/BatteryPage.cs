@@ -124,6 +124,7 @@ internal sealed partial class ControlPanel
             uint? design = BatteryValue(battery, "DesignCapacity", ns);
             uint? full = BatteryValue(battery, "FullChargeCapacity", ns);
             uint? cycles = BatteryValue(battery, "CycleCount", ns);
+            if ((!cycles.HasValue || cycles.Value == 0) && batteries.Count == 1) cycles = SmcCycleCount() ?? cycles;
             XmlNode relativeNode = battery.SelectSingleNode("b:RelativeCapacity", ns);
             string relative = relativeNode == null ? "" : relativeNode.InnerText;
             string unit = relative == "true" || relative == "1" ? " (relative)" : " mWh";
@@ -134,6 +135,25 @@ internal sealed partial class ControlPanel
             output.AppendLine("Charge cycles: " + (cycles.HasValue ? cycles.Value.ToString("N0") : "Unavailable"));
         }
         return output.ToString().TrimEnd();
+    }
+
+    // Apple's battery driver doesn't give Windows a cycle count; the SMC has it in B0CT, a
+    // big-endian ui16 (0x0008 on a battery a month old). Readable without elevation through the
+    // fan-control SMC driver, when it is installed.
+    private static uint? SmcCycleCount()
+    {
+        try
+        {
+            if (!MfcSmc.Available()) return null;
+            using (Microsoft.Win32.SafeHandles.SafeFileHandle h = MfcSmc.Open())
+            {
+                if (h == null) return null;
+                byte[] v = MfcSmc.ReadKey(h, 0x10, "B0CT", 2);
+                uint count = (uint)(v[0] << 8 | v[1]);
+                return count < 20000 ? count : (uint?)null;
+            }
+        }
+        catch (Exception) { return null; }
     }
 
     private static uint? BatteryValue(XmlNode battery, string key, XmlNamespaceManager ns)
