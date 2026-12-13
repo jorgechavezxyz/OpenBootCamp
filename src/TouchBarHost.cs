@@ -220,6 +220,7 @@ internal sealed class TouchBarHost : IDisposable
 
     private void Touched(bool down, double position)
     {
+        TouchBarIdle.Touched();
         Action run = null;
         bool redraw = true;
         lock (sync)

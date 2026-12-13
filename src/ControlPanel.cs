@@ -290,6 +290,8 @@ internal sealed partial class ControlPanel : Form
             AppRecovery.Start(this);
             KeyboardBacklight.Start();
             TrackpadGestures.Start();
+            TouchBarIdle.Start();
+            RegisterPowerSettingNotification(Handle, ref LidSwitch, 0);
         }
         Shown += async delegate
         {
@@ -1068,6 +1070,7 @@ internal sealed partial class ControlPanel : Form
                 });
                 if (IsDisposed) return;
                 appliedBacklight = level;
+                TouchBarIdle.UserChanged();
                 status.Text = "Touch Bar brightness set to " + TouchBarLevels[level].ToLowerInvariant() + ".";
             }
         }
@@ -1283,6 +1286,10 @@ internal sealed partial class ControlPanel : Form
         catch (Exception ex) { TouchBarLog.Write("After resume: " + ex.Message); }
     }
 
+    private static Guid LidSwitch = new Guid("ba3e0f4d-b817-4094-a2d1-d4d1e1fde12a");   // GUID_LIDSWITCH_STATE_CHANGE
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr RegisterPowerSettingNotification(IntPtr recipient, ref Guid setting, int flags);
+
     protected override void WndProc(ref Message message)
     {
         // Sign-out, shutdown or an installer (Restart Manager) closing apps: exit for real, so the
@@ -1291,6 +1298,14 @@ internal sealed partial class ControlPanel : Form
         if (message.Msg == 0x0016 /* WM_ENDSESSION */ && message.WParam != IntPtr.Zero)
             quitting = true;
         const int PowerBroadcast = 0x0218;
+        // Lid closed: keyboard backlight off (it would otherwise glow under the closed lid with an
+        // external display or sleep disabled); back on when it opens.
+        if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == 0x8013 && message.LParam != IntPtr.Zero)
+        {
+            var setting = (Guid)System.Runtime.InteropServices.Marshal.PtrToStructure(message.LParam, typeof(Guid));
+            if (setting == LidSwitch && System.Runtime.InteropServices.Marshal.ReadInt32(message.LParam, 16) >= 4)
+                KeyboardBacklight.LidClosed = System.Runtime.InteropServices.Marshal.ReadInt32(message.LParam, 20) == 0;
+        }
         const int Suspend = 0x0004;
         const int PowerStatusChange = 0x000A;
         const int ResumeAutomatic = 0x0012;

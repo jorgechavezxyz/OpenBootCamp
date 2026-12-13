@@ -69,6 +69,9 @@ internal static class KeyboardBacklight
 
     internal static event Action Changed;
 
+    private static volatile bool lidClosed;
+    internal static bool LidClosed { get { return lidClosed; } set { if (lidClosed == value) return; lidClosed = value; poke.Set(); } }
+
     internal static void Set(float level)
     {
         level = Clamp(level);
@@ -131,7 +134,7 @@ internal static class KeyboardBacklight
             if (!force) idle = idle || IdleMs() >= IdleOffMs;
             double level = Level;
             if (Automatic) level *= ambient;
-            if (idle) level = 0;
+            if (idle || lidClosed) level = 0;
             int value = level < 0.02 ? 0 : min + (int)Math.Round(level * (max - min));
             if (value == lastWritten) return;
             // Ignore tiny light changes (a few percent): only a real change in the room moves it.
