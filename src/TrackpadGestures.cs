@@ -7,8 +7,8 @@ using Microsoft.Win32;
 // - Two-finger click is a secondary (right) click, held while the fingers stay down, so a
 //   two-finger click-and-drag is a right-button drag (games rotate the camera with it).
 //   Windows itself turns a two-finger press into a left click.
-// - Force click: pressing harder after the click sends a middle click (open link in new tab,
-//   close tab), like macOS's force click does a lookup/preview.
+// - Force click: pressing harder after the click plays a firm haptic click on the trackpad and
+//   runs the chosen action (middle click by default: open link in new tab, close tab).
 // Touch data comes from the touchpad's raw input (Apple's report: 5 contacts of
 // {id, 0, x, y, pressure, flags}, then scan time, contact count, button). A low-level mouse hook
 // swaps the left button for the right one. Both run on their own thread so a busy UI can't slow
@@ -16,7 +16,11 @@ using Microsoft.Win32;
 internal static class TrackpadGestures
 {
     private const string KeyPath = @"Software\openbootcamp";
-    private const int ForceOn = 650, ForceOff = 350;   // pressure: light touch ~20, click 100-200
+    // Force click, as on macOS: a second stage at about twice the force of the first click
+    // (Apple: ~35-75 g to click, ~100-150 g for the deeper click), measured from this press's own
+    // click so a light or heavy hand both work. Raw pressure: light touch ~20, click 100-200.
+    // Medium is 2x with a floor of 260 (never below: resting fingers don't trigger it).
+    private static int clickPressure, releasedAt;
     private static Thread thread;
     private static volatile int contacts, pressure, lastReport;
     private static bool converting, forced;
@@ -24,8 +28,21 @@ internal static class TrackpadGestures
     private static HookProc hookProc;
     private static WndProc windowProc;
 
-    internal static bool SecondaryClick { get { return Read("TwoFingerSecondaryClick"); } set { Write("TwoFingerSecondaryClick", value); } }
-    internal static bool ForceClick { get { return Read("ForceClick"); } set { Write("ForceClick", value); } }
+    // Settings, cached: the mouse hook runs for every click and must not touch the registry.
+    internal static readonly string[] Actions = { "Middle click", "Right click", "Back", "Forward", "Copy", "Nothing (feel only)" };
+    internal static readonly string[] Pressures = { "Light", "Medium", "Firm" };
+    private static readonly double[] Ratios = { 1.6, 2.0, 2.5 };
+    private static readonly int[] Floors = { 200, 260, 340 };
+    private static volatile bool enabled = ReadBool("TrackpadImprovements", true), secondary = ReadBool("TwoFingerSecondaryClick", true),
+        force = ReadBool("ForceClick", true), haptic = ReadBool("ForceClickHaptic", true);
+    private static volatile int forcePressure = ReadInt("ForceClickPressure", 1, 2), forceAction = ReadInt("ForceClickAction", 0, 5);
+
+    internal static bool Enabled { get { return enabled; } set { enabled = value; Write("TrackpadImprovements", value ? 1 : 0); if (!value) ReleaseRight(); } }
+    internal static bool SecondaryClick { get { return secondary; } set { secondary = value; Write("TwoFingerSecondaryClick", value ? 1 : 0); } }
+    internal static bool ForceClick { get { return force; } set { force = value; Write("ForceClick", value ? 1 : 0); } }
+    internal static bool ForceHaptic { get { return haptic; } set { haptic = value; Write("ForceClickHaptic", value ? 1 : 0); } }
+    internal static int ForcePressure { get { return forcePressure; } set { forcePressure = Math.Max(0, Math.Min(2, value)); Write("ForceClickPressure", forcePressure); } }
+    internal static int ForceAction { get { return forceAction; } set { forceAction = Math.Max(0, Math.Min(Actions.Length - 1, value)); Write("ForceClickAction", forceAction); } }
 
     internal static void Start()
     {
@@ -60,15 +77,21 @@ internal static class TrackpadGestures
         return DefWindowProc(h, msg, w, l);
     }
 
-    private static readonly byte[] buffer = new byte[512];
+    private static readonly byte[] buffer = new byte[8192];
     private static void OnRawInput(IntPtr handle)
     {
         uint header = (uint)(IntPtr.Size == 8 ? 24 : 16), size = (uint)buffer.Length;
         if (GetRawInputData(handle, 0x10000003, buffer, ref size, header) == unchecked((uint)-1)) return;
         int off = (int)header;
         int each = BitConverter.ToInt32(buffer, off), count = BitConverter.ToInt32(buffer, off + 4);
-        if (each != 50 || count < 1 || buffer[off + 8] != 5) return;   // not Apple's report layout
-        int r = off + 8 + each * (count - 1);   // the latest report
+        if (each != 50 || count < 1 || off + 8 + each * count > size) return;   // not Apple's report layout
+        // A busy system delivers several reports at once: handle each, so no press or release is missed.
+        for (int i = 0; i < count; i++)
+            if (buffer[off + 8 + each * i] == 5) OnReport(off + 8 + each * i);
+    }
+
+    private static void OnReport(int r)
+    {
         int n = buffer[r + 48];
         int max = 0;
         for (int i = 0; i < Math.Min(n, 5); i++)
@@ -81,10 +104,21 @@ internal static class TrackpadGestures
         pressure = max;
         lastReport = Environment.TickCount;
         bool button = buffer[r + 49] != 0;
+        // A right button held for a two-finger click whose left-button release never reached the hook
+        // (the hook timed out under load): let go shortly after the trackpad says it's released.
+        if (button) releasedAt = 0;
+        else if (converting)
+        {
+            if (releasedAt == 0) releasedAt = Environment.TickCount;
+            else if (Environment.TickCount - releasedAt > 300) ReleaseRight();
+        }
         // Force click: once per press, after the click, when pushed clearly harder.
-        if (!button) forced = false;
-        else if (!forced && max >= ForceOn && !converting && ForceClick) { forced = true; Click(0x20, 0x40); }
-        else if (forced && max < ForceOff) forced = false;
+        if (!button) { forced = false; clickPressure = 0; return; }
+        if (clickPressure == 0) clickPressure = Math.Max(max, 60);   // the force the first click took
+        int level = forcePressure;
+        int threshold = Math.Max(Floors[level], (int)(clickPressure * Ratios[level]));
+        if (!forced && max >= threshold && !converting && enabled && force) { forced = true; ForceClicked(); }
+        else if (forced && max < threshold * 0.6) forced = false;   // ease off to arm it again
     }
 
     private static IntPtr MouseHook(int code, IntPtr w, IntPtr l)
@@ -93,7 +127,7 @@ internal static class TrackpadGestures
         {
             int msg = w.ToInt32();
             bool injected = (Marshal.ReadInt32(l, 12) & 1) != 0;
-            if (!injected && msg == 0x201 && contacts >= 2 && Environment.TickCount - lastReport < 250 && SecondaryClick)
+            if (!injected && msg == 0x201 && contacts >= 2 && Environment.TickCount - lastReport < 250 && enabled && secondary)
             {
                 converting = true;
                 Click(0x08, 0);   // right down
@@ -109,6 +143,42 @@ internal static class TrackpadGestures
         return CallNextHookEx(hook, code, w, l);
     }
 
+    private static void ReleaseRight()
+    {
+        if (!converting) return;
+        converting = false;
+        Click(0x10, 0);
+    }
+
+    private static void ForceClicked()
+    {
+        if (haptic) Pulse(Strong);
+        switch (forceAction)
+        {
+            case 0: Click(0x20, 0x40); break;                    // middle
+            case 1: Click(0x08, 0x10); break;                    // right
+            case 2: XButton(1); break;                           // back
+            case 3: XButton(2); break;                           // forward
+            case 4: Keys(0x11, 0x43); break;                     // Ctrl+C
+        }
+    }
+
+    private static void XButton(uint which)
+    {
+        var inputs = new INPUT[2];
+        inputs[0].mi.dwFlags = 0x80; inputs[0].mi.mouseData = which;
+        inputs[1].mi.dwFlags = 0x100; inputs[1].mi.mouseData = which;
+        SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    private static void Keys(ushort modifier, ushort key)
+    {
+        var inputs = new KEYINPUTS[4];
+        ushort[] vk = { modifier, key, key, modifier };
+        for (int i = 0; i < 4; i++) { inputs[i].type = 1; inputs[i].ki.wVk = vk[i]; inputs[i].ki.dwFlags = i >= 2 ? 2u : 0u; }
+        SendInput(4, inputs, Marshal.SizeOf(typeof(KEYINPUTS)));
+    }
+
     private static void Click(uint down, uint up)
     {
         var inputs = new INPUT[up == 0 ? 1 : 2];
@@ -117,15 +187,73 @@ internal static class TrackpadGestures
         SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
     }
 
-    private static bool Read(string name)
+    // ── Haptics ──
+    // The trackpad's actuator is its own HID interface (MI_03, vendor page 0xFF00 usage 0x0D),
+    // driven with output report 0x53 {0x53, 0x01, actuation id}. Ids 1-6 are light to medium
+    // ticks, 0x0F and 0x10 a firm click: what macOS plays for the deeper force click.
+    private const byte Strong = 0x0F;
+    private static Microsoft.Win32.SafeHandles.SafeFileHandle actuator;
+
+    private static readonly object actuatorGate = new object();
+
+    // Off the input thread: a USB write must never delay the pointer.
+    internal static void Pulse(byte id)
     {
-        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(KeyPath)) return k == null || !0.Equals(k.GetValue(name)); }
-        catch (Exception) { return true; }
+        ThreadPool.QueueUserWorkItem(delegate { lock (actuatorGate) PulseNow(id); });
     }
 
-    private static void Write(string name, bool value)
+    private static void PulseNow(byte id)
     {
-        using (RegistryKey k = Registry.CurrentUser.CreateSubKey(KeyPath)) k.SetValue(name, value ? 1 : 0, RegistryValueKind.DWord);
+        try
+        {
+            if (actuator == null || actuator.IsInvalid)
+            {
+                string path = FindActuator();
+                if (path == null) return;
+                actuator = CreateFile(path, 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                if (actuator.IsInvalid) return;
+            }
+            var report = new byte[64];
+            report[0] = 0x53; report[1] = 0x01; report[2] = id;
+            int written;
+            if (!WriteFile(actuator, report, report.Length, out written, IntPtr.Zero)) { actuator.Dispose(); actuator = null; }
+        }
+        catch (Exception) { actuator = null; }
+    }
+
+    private static string FindActuator()
+    {
+        Guid hid = new Guid("4d1e55b2-f16f-11cf-88cb-001111000030");
+        uint length;
+        if (CM_Get_Device_Interface_List_Size(out length, ref hid, null, 0) != 0 || length < 2) return null;
+        var list = new char[length];
+        if (CM_Get_Device_Interface_List(ref hid, null, list, length, 0) != 0) return null;
+        foreach (string path in new string(list).Split('\0'))
+            if (path.IndexOf("vid_05ac&pid_0277&mi_03", StringComparison.OrdinalIgnoreCase) >= 0
+                || path.IndexOf("vid_05ac&pid_027", StringComparison.OrdinalIgnoreCase) >= 0 && path.IndexOf("&mi_03", StringComparison.OrdinalIgnoreCase) >= 0)
+                return path;
+        return null;
+    }
+
+    private static bool ReadBool(string name, bool fallback) { return ReadInt(name, fallback ? 1 : 0, 1) != 0; }
+
+    private static int ReadInt(string name, int fallback, int max)
+    {
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(KeyPath))
+            {
+                object v = k == null ? null : k.GetValue(name);
+                return v is int ? Math.Max(0, Math.Min(max, (int)v)) : fallback;
+            }
+        }
+        catch (Exception) { return fallback; }
+    }
+
+    private static void Write(string name, int value)
+    {
+        try { using (RegistryKey k = Registry.CurrentUser.CreateSubKey(KeyPath)) k.SetValue(name, value, RegistryValueKind.DWord); }
+        catch (Exception) { }
     }
 
     // ── Win32 ──
@@ -137,11 +265,14 @@ internal static class TrackpadGestures
     [StructLayout(LayoutKind.Sequential)] private struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
     [StructLayout(LayoutKind.Sequential)] private struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
     [StructLayout(LayoutKind.Explicit)] private struct INPUT { [FieldOffset(0)] public uint type; [FieldOffset(8)] public MOUSEINPUT mi; }
+    [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Explicit, Size = 40)] private struct KEYINPUTS { [FieldOffset(0)] public uint type; [FieldOffset(8)] public KEYBDINPUT ki; }
     [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] d, uint n, uint size);
     [DllImport("user32.dll")] private static extern uint GetRawInputData(IntPtr h, uint cmd, byte[] data, ref uint size, uint header);
     [DllImport("user32.dll")] private static extern IntPtr SetWindowsHookEx(int id, HookProc p, IntPtr module, uint thread);
     [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] private static extern uint SendInput(uint n, INPUT[] inputs, int size);
+    [DllImport("user32.dll")] private static extern uint SendInput(uint n, KEYINPUTS[] inputs, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern ushort RegisterClass(ref WNDCLASS c);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateWindowEx(uint ex, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
     [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr h, uint msg, IntPtr w, IntPtr l);
@@ -149,4 +280,9 @@ internal static class TrackpadGestures
     [DllImport("user32.dll")] private static extern bool TranslateMessage(ref MSG m);
     [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref MSG m);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool WriteFile(Microsoft.Win32.SafeHandles.SafeFileHandle h, byte[] b, int length, out int written, IntPtr overlapped);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] private static extern int CM_Get_Device_Interface_List_Size(out uint length, ref Guid cls, string device, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] private static extern int CM_Get_Device_Interface_List(ref Guid cls, string device, char[] buffer, uint length, uint flags);
 }

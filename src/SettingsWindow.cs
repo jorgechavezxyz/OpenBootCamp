@@ -61,7 +61,7 @@ internal sealed partial class ControlPanel
 {
     private void ShowSettings()
     {
-        using (Form dialog = Theme.NewWindow("openbootcamp — Settings", 480, 678))
+        using (Form dialog = Theme.NewWindow("openbootcamp — Settings", 480, 654))
         {
             const int M = 20, W = 440;
             Place(dialog, new Header("", "Settings"), M, 16, W, 30);
@@ -101,14 +101,9 @@ internal sealed partial class ControlPanel
                 catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode != 1223) MessageBox.Show(dialog, ex.Message, "Boot Camp Control Panel"); }
             };
             y += 42;
-            var secondary = Place(dialog, new Check("Two-finger click is a right click (and right-drag)"), M, y, W, 28);
-            secondary.Checked = TrackpadGestures.SecondaryClick;
-            secondary.CheckedChanged += delegate { TrackpadGestures.SecondaryClick = secondary.Checked; };
-            y += 34;
-            var force = Place(dialog, new Check("Force click (press harder) is a middle click"), M, y, W, 28);
-            force.Checked = TrackpadGestures.ForceClick;
-            force.CheckedChanged += delegate { TrackpadGestures.ForceClick = force.Checked; };
-            y += 34;
+            var trackpad = Place(dialog, new FlatButton("\uE962", "Trackpad: right click, force click…"), M, y, 300, 32);
+            trackpad.Click += delegate { ShowTrackpadSettings(dialog); };
+            y += 44;
             var wifi = Place(dialog, new Check("Fix Wi-Fi automatically when the driver stops responding"), M, y, W, 28);
             wifi.Checked = wifiRecoveryState == true;
             wifi.Enabled = false;   // until the service answers
