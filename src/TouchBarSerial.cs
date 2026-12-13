@@ -184,7 +184,26 @@ internal static class TouchBarInboxSetup
     private static readonly Guid UsbClass = new Guid("36FC9E60-C465-11CF-8056-444553540000");
     private static readonly Guid PortsClass = new Guid("4D36E978-E325-11CE-BFC1-08002BE10318");
 
+    // The user's own setup and Restore wait for a service repair in progress (never the other way).
     internal static string Install()
+    {
+        RepairFailures = 0;
+        return Busy(WithDriverLock(120000, InstallLocked, null));
+    }
+
+    internal static string Restore()
+    {
+        RepairFailures = 0;
+        return Busy(WithDriverLock(120000, RestoreLocked, null));
+    }
+
+    private static string Busy(string log)
+    {
+        if (log == null) throw new IOException("A Touch Bar repair is still running. Try again in a minute.");
+        return log;
+    }
+
+    private static string InstallLocked()
     {
         var log = new StringBuilder();
         try { BindInbox(log); }
@@ -215,12 +234,52 @@ internal static class TouchBarInboxSetup
         catch (Exception) { }
     }
 
+    // TouchBarSetup = 0: the user chose Apple's Touch Bar (Restore). The service then only ever
+    // repairs it with Apple's driver, never switches it to openbootcamp's.
+    private static void RecordAppleChoice()
+    {
+        try { using (RegistryKey key = Registry.LocalMachine.CreateSubKey(@"Software\openbootcamp")) key.SetValue("TouchBarSetup", 0, RegistryValueKind.DWord); }
+        catch (Exception) { }
+    }
+
+    // Driver changes from the service, setup and Restore run one at a time.
+    private const string DriverMutex = @"Global\openbootcamp.TouchBarDriver";
+    internal static T WithDriverLock<T>(int wait, Func<T> action, T busy)
+    {
+        using (var m = new Mutex(false, DriverMutex))
+        {
+            try { if (!m.WaitOne(wait)) return busy; } catch (AbandonedMutexException) { }
+            try { return action(); }
+            finally { m.ReleaseMutex(); }
+        }
+    }
+
     private static DateTime lastRepair = DateTime.MinValue;
+    private const int MaxRepairFailures = 3;
+
+    private static int RepairFailures
+    {
+        get { try { using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"Software\openbootcamp")) return k == null ? 0 : Convert.ToInt32(k.GetValue("TouchBarRepairFailures", 0)); } catch (Exception) { return 0; } }
+        set { try { using (RegistryKey k = Registry.LocalMachine.CreateSubKey(@"Software\openbootcamp")) k.SetValue("TouchBarRepairFailures", value, RegistryValueKind.DWord); } catch (Exception) { } }
+    }
+
+    // Problem codes of a display whose driver doesn't work: none (28), failed to start (10), can't
+    // find resources or load (31, 39), stopped (43), unsigned (52, e.g. a left-over test-signed copy).
+    private static bool Broken(DeviceProperties d)
+    {
+        int c = (int)d.ProblemCode;
+        return d.DriverInfPath == null || c == 28 || c == 10 || c == 31 || c == 39 || c == 43 || c == 52;
+    }
 
     // Run by the service (SYSTEM): a Boot Camp update, Apple Software Update or Windows Update can
     // rank Apple's Touch Bar driver above the inbox serial one and quietly put it back. If the user
     // chose openbootcamp's Touch Bar, bind the inbox drivers again (at most once an hour).
     internal static void RepairIfReverted()
+    {
+        WithDriverLock(0, () => { RepairIfRevertedLocked(); return true; }, false);   // setup or Restore is busy: next time
+    }
+
+    private static void RepairIfRevertedLocked()
     {
         object chosen;
         using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"Software\openbootcamp"))
@@ -232,13 +291,14 @@ internal static class TouchBarInboxSetup
         {
             if (on != 1)
             {
-                // Apple's Touch Bar, but the display ended up with no driver at all (error 28, after a
-                // Boot Camp or Windows update or a half-finished driver change): nothing drives it and
-                // the bar stays black. Bind Apple's own signed driver again if Windows still has it.
-                if (d.DriverInfPath != null && d.ProblemCode != 28) return;
+                // Apple's Touch Bar, but the display has no working driver (after a Boot Camp or
+                // Windows update or a half-finished driver change): nothing drives it and the bar
+                // stays black.
+                if (!Broken(d)) { if (RepairFailures != 0) RepairFailures = 0; return; }
+                if (RepairFailures >= MaxRepairFailures) return;   // logged when it gave up
                 lastRepair = DateTime.UtcNow;
-                TouchBarLog.Write("Touch Bar display has no driver (" + d + ").");
-                RepairDriverless();
+                TouchBarLog.Write("Touch Bar display has no working driver (" + d + ", problem " + d.ProblemCode + ").");
+                RepairDriverless(chosen != null);
                 return;
             }
             bool serial = d.DriverInfPath != null && d.DriverInfPath.Equals("usbser.inf", StringComparison.OrdinalIgnoreCase);
@@ -253,11 +313,12 @@ internal static class TouchBarInboxSetup
         // No display interface at all: the Touch Bar sits in its plain keyboard configuration (Apple's
         // AppleDFR or Windows' HID driver on the parent) and, without Apple's display driver to switch it
         // over, nothing ever draws on it.
-        if (on != 1 && ParentPresent() && AppleDriverInStore() == null)
+        // (Only when the user hasn't chosen Apple's Touch Bar: then there's nothing to repair it with.)
+        if (chosen == null && RepairFailures < MaxRepairFailures && ParentPresent() && AppleDriverInStore() == null)
         {
             lastRepair = DateTime.UtcNow;
             TouchBarLog.Write("Touch Bar has no display interface and Apple's display driver isn't installed.");
-            RepairDriverless();
+            RepairDriverless(false);
         }
     }
 
@@ -285,19 +346,27 @@ internal static class TouchBarInboxSetup
         return s.ToString();
     }
 
-    private static void RepairDriverless()
+    private static void RepairDriverless(bool appleOnly)
     {
         if (AppleDriverInStore() != null)
         {
             try
             {
-                TouchBarLog.Write(ResetDevices());
+                // A display that has a driver which won't load only needs Apple's bound again.
+                if (!DisplayPresent() || !HasDriver()) TouchBarLog.Write(ResetDevices());
                 TouchBarLog.Write(EnsureApple());
             }
+            catch (RestartPendingException ex) { TouchBarLog.Write(ex.Message); return; }
             catch (Exception ex) { TouchBarLog.Write("Apple Touch Bar driver: " + ex.Message); }
-            if (DisplayWorking()) { TouchBarLog.Write("Touch Bar repaired with Apple's driver."); return; }
+            if (DisplayWorking()) { TouchBarLog.Write("Touch Bar repaired with Apple's driver."); RepairFailures = 0; return; }
         }
         else TouchBarLog.Write("Apple's Touch Bar driver isn't installed in Windows.");
+        if (appleOnly)
+        {
+            // The user chose Apple's Touch Bar: don't switch it to openbootcamp's behind their back.
+            Failed("Reinstall the Boot Camp drivers, or set up openbootcamp's Touch Bar.");
+            return;
+        }
         TouchBarLog.Write("Setting up openbootcamp's Touch Bar instead.");
         var log = new StringBuilder();
         try
@@ -305,13 +374,32 @@ internal static class TouchBarInboxSetup
             BindInbox(log);
             try { log.AppendLine(TouchBarFnSession.Install()); } catch (Exception ex) { log.AppendLine("Fn key tracking unavailable: " + ex.Message); }
             SetChosen(true);   // from now on the regular repair keeps it bound
+            RepairFailures = 0;
             TouchBarLog.Write("Touch Bar repaired with openbootcamp's driver. " + log.ToString().Replace(Environment.NewLine, " "));
         }
+        catch (RestartPendingException ex) { TouchBarLog.Write(ex.Message); }
         catch (Exception ex)
         {
-            TouchBarLog.Write("Touch Bar repair failed: " + ex.Message + " " + log.ToString().Replace(Environment.NewLine, " "));
+            TouchBarLog.Write("Touch Bar repair: " + ex.Message + " " + log.ToString().Replace(Environment.NewLine, " "));
             try { TouchBarLog.Write(ResetDevices()); } catch (Exception) { }
+            Failed("Run Touch Bar setup in openbootcamp, or reinstall the Boot Camp drivers.");
         }
+    }
+
+    // After a few failed tries the service stops resetting the devices (each reset briefly drops the
+    // Touch Bar's keys) until a repair or setup succeeds.
+    private static void Failed(string advice)
+    {
+        int n = RepairFailures + 1;
+        RepairFailures = n;
+        TouchBarLog.Write("Touch Bar repair failed (" + n + " of " + MaxRepairFailures + "). " + advice
+            + (n >= MaxRepairFailures ? " Not trying again automatically." : ""));
+    }
+
+    private static bool HasDriver()
+    {
+        foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01")) return d.DriverInfPath != null;
+        return false;
     }
 
     // Removes the Touch Bar's USB devices (and openbootcamp's configuration switch with them) and lets
@@ -322,24 +410,36 @@ internal static class TouchBarInboxSetup
         bool restart = false;
         foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_"))
         {
-            string output = PnpUtil.Run("/remove-device " + PnpUtil.Quote(d.InstanceId)).Output;
-            restart |= output.IndexOf("reboot", StringComparison.OrdinalIgnoreCase) >= 0;
-            log.AppendLine(output);
+            PnpResult r = PnpUtil.Run("/remove-device " + PnpUtil.Quote(d.InstanceId));
+            restart |= NeedsRestart(r);
+            log.AppendLine(r.Output);
         }
-        string parent = PnpUtil.Run("/remove-device " + PnpUtil.Quote(Parent)).Output;
-        restart |= parent.IndexOf("reboot", StringComparison.OrdinalIgnoreCase) >= 0;
-        log.AppendLine(parent);
+        PnpResult p = PnpUtil.Run("/remove-device " + PnpUtil.Quote(Parent));
+        restart |= NeedsRestart(p);
+        log.AppendLine(p.Output);
         // A device still open (by the app or the service) is only removed at the next restart: until
         // then it is gone and nothing can be bound to it. Stop here; after the restart Windows finds it
         // fresh and the service's repair runs.
         if (restart)
         {
             TouchBarLog.Write("Touch Bar reset needs a restart to finish. " + log.ToString().Replace(Environment.NewLine, " "));
-            throw new IOException("Windows needs a restart to finish resetting the Touch Bar. Restart Windows; it is set up again automatically afterwards.");
+            throw new RestartPendingException("Windows needs a restart to finish resetting the Touch Bar. Restart Windows, then " + (ServiceInstalled() ? "openbootcamp's service repairs it." : "run Touch Bar setup or reinstall the Boot Camp drivers if it's still black."));
         }
         log.AppendLine(PnpUtil.Run("/scan-devices").Output);
         for (int i = 0; i < 20 && !DisplayPresent(); i++) Thread.Sleep(500);
         return log.ToString().Trim();
+    }
+
+    // 3010 = ERROR_SUCCESS_REBOOT_REQUIRED; the text check covers pnputil versions that exit 0.
+    private static bool NeedsRestart(PnpResult r)
+    {
+        return r.ExitCode == 3010 || (r.Output ?? "").IndexOf("reboot", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static bool ServiceInstalled()
+    {
+        try { using (var s = new System.ServiceProcess.ServiceController(TouchBarService.Name)) { var st = s.Status; return true; } }
+        catch (Exception) { return false; }
     }
 
     private static bool DisplayPresent()
@@ -357,9 +457,25 @@ internal static class TouchBarInboxSetup
     }
 
     // An Apple-signed Touch Bar display INF in the driver store, or null.
+    private static string cachedAppleInf;
+    private static DateTime cachedStoreStamp;
     private static string AppleDriverInStore()
     {
         string store = Path.Combine(Environment.SystemDirectory, @"DriverStore\FileRepository");
+        try
+        {
+            // The store only changes when a driver is added or removed: scan again only then.
+            DateTime stamp = Directory.GetLastWriteTimeUtc(store);
+            if (stamp == cachedStoreStamp) return cachedAppleInf;
+            cachedAppleInf = ScanStore(store);
+            cachedStoreStamp = stamp;
+            return cachedAppleInf;
+        }
+        catch (Exception) { return null; }
+    }
+
+    private static string ScanStore(string store)
+    {
         try
         {
             foreach (string dir in Directory.GetDirectories(store, "*dfr*"))
@@ -393,10 +509,11 @@ internal static class TouchBarInboxSetup
         log.AppendLine(Bind(child, PortsClass, inf + "usbser.inf", "Serial"));
     }
 
-    internal static string Restore()
+    private static string RestoreLocked()
     {
         var log = new StringBuilder();
         SetChosen(false);
+        RecordAppleChoice();
         try { log.AppendLine(TouchBarService.Remove()); } catch (Exception ex) { log.AppendLine(ex.Message); }
         try { log.AppendLine(TouchBarFnSession.Remove()); } catch (Exception ex) { log.AppendLine(ex.Message); }
         log.AppendLine(ResetDevices());
@@ -554,4 +671,10 @@ internal static class TouchBarLog
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
+}
+
+// Windows put a device removal off until the next restart: nothing more can be done until then.
+internal sealed class RestartPendingException : IOException
+{
+    internal RestartPendingException(string message) : base(message) { }
 }

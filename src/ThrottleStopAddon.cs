@@ -399,9 +399,20 @@ internal static class ThrottleStopAddon
             // Start ThrottleStop outside any job its starter runs in (setup, Task Scheduler), so it isn't
             // ended when that program exits. Outside a job the flag is ignored.
             const uint BreakawayFromJob = 0x01000000;
-            if (!CreateProcess(ExePath, null, IntPtr.Zero, IntPtr.Zero, false, BreakawayFromJob, IntPtr.Zero, Folder, ref si, out pi)
-                && !CreateProcess(ExePath, null, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, Folder, ref si, out pi))   // a job that forbids breakaway
+            const uint Suspended = 0x4;
+            if (!CreateProcess(ExePath, null, IntPtr.Zero, IntPtr.Zero, false, BreakawayFromJob | Suspended, IntPtr.Zero, Folder, ref si, out pi)
+                && !CreateProcess(ExePath, null, IntPtr.Zero, IntPtr.Zero, false, Suspended, IntPtr.Zero, Folder, ref si, out pi))   // a job that forbids breakaway
                 throw new InvalidOperationException("Could not start ThrottleStop (" + Marshal.GetLastWin32Error() + ").");
+            // Sandbox it before it runs a single instruction; if that fails, it doesn't run at all.
+            string sandbox = Sandbox(pi.hProcess);
+            if (sandbox != null)
+            {
+                TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                throw new InvalidOperationException("Could not sandbox ThrottleStop (" + sandbox + "), so it wasn't started.");
+            }
+            ResumeThread(pi.hThread);
             TouchBarLog.Write("ThrottleStop add-on: started ThrottleStop (pid " + pi.dwProcessId + ").");
             // The desktop lives as long as ThrottleStop uses it; wait until it has, then drop our handle.
             WaitForInputIdle(pi.hProcess, 15000);
@@ -410,6 +421,61 @@ internal static class ThrottleStopAddon
         }
         finally { CloseDesktop(desktop); }
     }
+
+    // A job object that holds ThrottleStop to what the add-on needs: no other programs (its "run a
+    // program" options), no clipboard, no changes to Windows settings, the display, other programs'
+    // windows or other desktops, no sign-out or shutdown, and it dies rather than hang on a crash.
+    // The job lives as long as ThrottleStop does; Windows closes it with the last process.
+    private static string Sandbox(IntPtr process)
+    {
+        IntPtr job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) return "job " + Marshal.GetLastWin32Error();
+        try
+        {
+            var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            limits.Basic.LimitFlags = 0x8 /* ACTIVE_PROCESS */ | 0x400 /* DIE_ON_UNHANDLED_EXCEPTION */;
+            limits.Basic.ActiveProcessLimit = 1;
+            int size = Marshal.SizeOf(limits);
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                Marshal.StructureToPtr(limits, buffer, false);
+                if (!SetInformationJobObject(job, 9 /* ExtendedLimitInformation */, buffer, (uint)size)) return "limits " + Marshal.GetLastWin32Error();
+                // HANDLES, READ/WRITECLIPBOARD, SYSTEMPARAMETERS, DISPLAYSETTINGS, GLOBALATOMS, DESKTOP, EXITWINDOWS
+                Marshal.WriteInt32(buffer, 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80);
+                if (!SetInformationJobObject(job, 4 /* BasicUIRestrictions */, buffer, 4)) return "UI limits " + Marshal.GetLastWin32Error();
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+            if (!AssignProcessToJobObject(job, process)) return "assign " + Marshal.GetLastWin32Error();
+            return null;
+        }
+        finally { CloseHandle(job); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS { public ulong A, B, C, D, E, F; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION Basic;
+        public IO_COUNTERS Io;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll")] private static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll")] private static extern bool TerminateProcess(IntPtr process, uint code);
 
     // Ends our copy. It has no visible window to close, and its settings file is rewritten on every start.
     private static void Stop()
@@ -448,9 +514,17 @@ internal static class ThrottleStopAddon
     // Called by openbootcamp's background service (SYSTEM, from boot): starts ThrottleStop if it
     // isn't running (at boot and every few minutes, so a crash is recovered), or restarts it after
     // sleep so BD PROCHOT is applied again. Does nothing when the add-on isn't set up.
+    // Set by the service's guard when ThrottleStop changed anything but BD PROCHOT: stays stopped
+    // until Windows restarts.
+    internal static bool Blocked { get; private set; }
+    internal static void Block()
+    {
+        lock (gate) { Blocked = true; try { Stop(); } catch (Exception) { } }
+    }
+
     internal static void Keep(bool restart)
     {
-        if (!Installed) return;
+        if (!Installed || Blocked) return;
         lock (gate)
         {
             try

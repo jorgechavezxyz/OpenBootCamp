@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.Globalization;
 using System.IO;
@@ -90,10 +91,13 @@ internal sealed class PowerLimitsService : IDisposable
     }
 
     // Firmware can reset the register on resume; write it again.
-    internal void Reapply() { lock (gate) { CloseDriver(); Open(); } ApplyWanted(); }
+    internal void Reapply() { lock (gate) { if (stop.WaitOne(0)) return; CloseDriver(); Open(); } ApplyWanted(); }
+
+    private string lastOpenError;
 
     private void Open()
     {
+        if (stop.WaitOne(0)) return;   // never reopen the driver after Dispose
         if (driver != null) return;
         try
         {
@@ -135,7 +139,8 @@ internal sealed class PowerLimitsService : IDisposable
         catch (Exception ex)
         {
             error = ex.Message;
-            TouchBarLog.Write("Power: " + ex.Message);
+            if (ex.Message != lastOpenError) TouchBarLog.Write("Power: " + ex.Message);   // once, not every 30 s
+            lastOpenError = ex.Message;
         }
     }
 
@@ -282,8 +287,9 @@ internal sealed class PowerLimitsService : IDisposable
                 string line = ReadLine(pipe, 128, 2000);
                 if (line == null) return;
                 byte[] reply = Encoding.ASCII.GetBytes(Handle(line) + "\r\n");
+                // No drain wait: the short reply fits the pipe's buffer, and a client that never
+                // reads would hold this instance forever.
                 pipe.Write(reply, 0, reply.Length);
-                pipe.WaitForPipeDrain();
             }
         }
         catch (Exception ex) { TouchBarLog.Write("Power pipe client: " + ex.Message); }
@@ -427,6 +433,57 @@ internal sealed class PowerLimitsService : IDisposable
         // Unblock WaitForConnection.
         try { using (var c = new NamedPipeClientStream(".", PipeName)) c.Connect(200); } catch (Exception) { }
         lock (gate) CloseDriver();
+    }
+
+    // ── ThrottleStop guard ──
+    // The add-on may only change BD PROCHOT (MSR 0x1FC bit 0). These are the other CPU registers
+    // ThrottleStop knows how to write (C1E and the rest of POWER_CTL, clock modulation, SpeedStep and
+    // turbo, PP0/PP1 limits, current limit, uncore ratio, C-state limit, power-saving bias). 0x610 is
+    // left out: openbootcamp's own power limits own it.
+    private static readonly uint[] Guarded = { 0x1FC, 0x19A, 0x1A0, 0x1AA, 0x601, 0x620, 0x638, 0x640, 0xE2, 0x1B0 };
+    private readonly Dictionary<uint, ulong> baseline = new Dictionary<uint, ulong>();
+
+    private static ulong GuardMask(uint msr) { return msr == 0x1FC ? ~1UL : ~0UL; }
+
+    // Records the registers while ThrottleStop isn't running.
+    internal void CaptureBaseline()
+    {
+        lock (gate)
+        {
+            Open();
+            if (driver == null) return;
+            baseline.Clear();
+            foreach (uint msr in Guarded)
+                try { baseline[msr] = ReadMsr(msr); } catch (Exception) { }   // not on every CPU
+            TouchBarLog.Write("ThrottleStop guard: watching " + baseline.Count + " CPU registers.");
+        }
+    }
+
+    internal bool HasBaseline { get { lock (gate) return baseline.Count > 0; } }
+
+    // Registers that differ from the baseline (other than BD PROCHOT). With restore, writes the
+    // baseline back (a register firmware locked stays as it is).
+    internal List<string> CheckBaseline(bool restore)
+    {
+        var changed = new List<string>();
+        lock (gate)
+        {
+            Open();
+            if (driver == null) return changed;
+            foreach (KeyValuePair<uint, ulong> b in baseline)
+            {
+                ulong now;
+                try { now = ReadMsr(b.Key); } catch (Exception) { continue; }
+                ulong mask = GuardMask(b.Key);
+                if ((now & mask) == (b.Value & mask)) continue;
+                string what = "0x" + b.Key.ToString("X") + ": 0x" + b.Value.ToString("X") + " -> 0x" + now.ToString("X");
+                if (restore)
+                    try { WriteMsr(b.Key, (b.Value & mask) | (now & ~mask)); what += " (restored)"; }
+                    catch (Exception) { what += " (could not restore)"; }
+                changed.Add(what);
+            }
+        }
+        return changed;
     }
 
     private ulong ReadMsr(uint msr) { return Call("ioctl_read_msr", new ulong[] { msr }, 1)[0]; }

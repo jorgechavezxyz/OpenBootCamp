@@ -127,16 +127,17 @@ internal sealed partial class ControlPanel
                 wifiRecoveryState = on;
                 System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(on)).ContinueWith(t =>
                 {
-                    if (t.Result == on || dialog.IsDisposed) return;
+                    bool? result = t.IsFaulted ? (bool?)null : t.Result;   // a pipe error counts as refused
+                    if (result == on || dialog.IsDisposed) return;
                     // The service isn't running or refused: show what is really set.
                     try
                     {
                         dialog.BeginInvoke((Action)delegate
                         {
                             loading = true;
-                            wifiRecoveryState = t.Result;
-                            wifi.Checked = t.Result == true;
-                            wifi.Enabled = !preview && t.Result.HasValue;
+                            wifiRecoveryState = result;
+                            wifi.Checked = result == true;
+                            wifi.Enabled = !preview && result.HasValue;
                             loading = false;
                             MessageBox.Show(dialog, "The openbootcamp service didn't accept the change. Make sure it is running (Tools \u2192 Diagnostic report).", "Wi-Fi");
                         });

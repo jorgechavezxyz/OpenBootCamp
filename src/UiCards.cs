@@ -317,6 +317,9 @@ internal sealed partial class ControlPanel
     // notification; installing still goes through "Check for updates", where the user confirms.
     private void CheckForUpdatesQuietly()
     {
+        // The window may never get a handle when the app starts in the tray: post to the UI thread's
+        // context instead of BeginInvoke, which would throw and lose the notice.
+        System.Threading.SynchronizationContext ui = System.Threading.SynchronizationContext.Current;
         var thread = new System.Threading.Thread(() =>
         {
             System.Threading.Thread.Sleep(60000);   // let sign-in and the network settle
@@ -328,19 +331,21 @@ internal sealed partial class ControlPanel
                     if (!r.Newer) return;
                     try
                     {
-                        BeginInvoke((Action)delegate
+                        Action show = delegate
                         {
                             if (trayIcon != null)
                                 trayIcon.ShowBalloonTip(15000, "openbootcamp " + r.Latest.ToString(3) + " is available",
                                     "You have " + UpdateCheck.Current.ToString(3) + ". Open openbootcamp and choose Check for updates to install it.",
                                     ToolTipIcon.Info);
-                        });
+                        };
+                        if (ui != null) ui.Post(_ => { if (!IsDisposed) show(); }, null);
+                        else BeginInvoke(show);
                     }
                     catch (InvalidOperationException) { }   // window closed
                     return;
                 }
                 TouchBarLog.Write("Update check at startup: " + r.Error);
-                System.Threading.Thread.Sleep(10 * 60000);   // offline or rate-limited: try again later
+                for (int i = 0; i < 600 && !quitting; i++) System.Threading.Thread.Sleep(1000);   // offline or rate-limited: try again later
             }
         }) { IsBackground = true, Name = "Update check at startup", Priority = System.Threading.ThreadPriority.BelowNormal };
         thread.Start();

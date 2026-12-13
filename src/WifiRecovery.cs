@@ -71,9 +71,9 @@ internal sealed class WifiRecovery : IDisposable
                 return;
             }
             string message = "";
-            try { if (e.EventRecord != null) { message = e.EventRecord.FormatDescription() ?? ""; e.EventRecord.Dispose(); } }
-            catch (Exception) { }
-            ThreadPool.QueueUserWorkItem(_ => Recover("driver reported: " + message.Trim()));
+            using (EventRecord record = e.EventRecord)
+                try { message = record.FormatDescription() ?? ""; } catch (Exception) { }   // no message DLL: still a failure
+            ThreadPool.QueueUserWorkItem(_ => RecoverSafe("driver reported: " + message.Trim()));
         };
         watcher.Enabled = true;
         TouchBarLog.Write("Wi-Fi recovery watching " + service + ".");
@@ -102,7 +102,8 @@ internal sealed class WifiRecovery : IDisposable
         // look for it again, so recovery isn't off for the whole boot.
         if (pnpId == null && watcher == null && !stopping)
         {
-            lock (gate) if (pnpId == null && watcher == null) Begin();
+            lock (gate) if (pnpId == null && watcher == null)
+                try { Begin(); } catch (Exception ex) { TouchBarLog.Write("Wi-Fi recovery start: " + ex.Message); return; }
             if (pnpId != null) TouchBarLog.Write("Wi-Fi recovery: adapter found after start.");
         }
         if (pnpId == null) return;
@@ -189,7 +190,7 @@ internal sealed class WifiRecovery : IDisposable
             else if (failedDuring) Recheck(Quiet, "the driver failed again during the restart");
             // On, but Windows wouldn't rejoin a network: that is still no Wi-Fi. Look again shortly
             // (ask Windows to reconnect first; restart once more only if that doesn't work).
-            else if (!stopping && !Connected()) Recheck(Quiet, "on but not connected to a network after a restart", true);
+            else if (!stopping && !ConnectedSafe()) Recheck(Quiet, "on but not connected to a network after a restart", true);
         }
         finally { Monitor.Exit(gate); }
     }
@@ -224,7 +225,7 @@ internal sealed class WifiRecovery : IDisposable
             recheckDue = due;
             recheckReason = reason;
             recheckNeedNetwork = needNetwork;
-            if (recheckTimer == null) recheckTimer = new Timer(_ => RunRecheck(), null, Timeout.Infinite, Timeout.Infinite);
+            if (recheckTimer == null) recheckTimer = new Timer(_ => { try { RunRecheck(); } catch (Exception ex) { TouchBarLog.Write("Wi-Fi recheck: " + ex.Message); } }, null, Timeout.Infinite, Timeout.Infinite);
             recheckTimer.Change(delay, Timeout.InfiniteTimeSpan);
         }
     }
@@ -398,6 +399,13 @@ internal sealed class WifiRecovery : IDisposable
     }
 
     private bool Connected() { return Status() == 2; }
+    private bool ConnectedSafe() { try { return Connected(); } catch (Exception) { return false; } }
+
+    // Thread-pool and timer entry points: an exception there would end the whole service.
+    private void RecoverSafe(string reason)
+    {
+        try { Recover(reason); } catch (Exception ex) { TouchBarLog.Write("Wi-Fi recovery: " + ex.Message); }
+    }
 
     private bool AdapterWorking()
     {

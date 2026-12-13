@@ -74,6 +74,7 @@ internal static class AppRecovery
             if (!AllowedNow())
             {
                 TouchBarLog.Write("Not restarting: " + MaxRestarts + " restarts in the last " + RestartWindow.TotalMinutes + " minutes.");
+                Interlocked.Exchange(ref restarting, 0);   // a later hang may still be recovered
                 return;   // a crash ends the process anyway; a hang is left for the user to close
             }
             using (Process self = Process.GetCurrentProcess())
@@ -87,7 +88,7 @@ internal static class AppRecovery
                 self.Kill();   // a hung UI thread can't run a normal exit
             }
         }
-        catch (Exception ex) { TouchBarLog.Write("Restart failed: " + ex.Message); }
+        catch (Exception ex) { TouchBarLog.Write("Restart failed: " + ex.Message); Interlocked.Exchange(ref restarting, 0); }
     }
 
     // Keeps recent restart times; refuses a restart past the limit.

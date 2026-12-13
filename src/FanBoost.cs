@@ -197,7 +197,7 @@ internal static partial class CoolingHardware
             if (ModeOf(handle, fan, forceBits) != 0)
             {
                 // Left manual by a crashed run or a closed utility: hand it back unless something still drives it.
-                if (System.Diagnostics.Process.GetProcessesByName("MacsFanControl").Length > 0 || System.Diagnostics.Process.GetProcessesByName("smcFanControl").Length > 0)
+                if (IsRunning("MacsFanControl") || IsRunning("smcFanControl"))
                     throw new InvalidOperationException("Another fan utility controls the fans. Close it and retry.");
                 RestoreFanAuto(handle, fan);
                 if (ModeOf(handle, fan, forceBits) != 0)
@@ -322,6 +322,13 @@ internal static partial class CoolingHardware
         return !cancelled;
     }
 
+    private static bool IsRunning(string name)
+    {
+        System.Diagnostics.Process[] found = System.Diagnostics.Process.GetProcessesByName(name);
+        foreach (System.Diagnostics.Process p in found) p.Dispose();
+        return found.Length > 0;
+    }
+
     // Another user of the driver (Macs Fan Control, a charge-limit write) may hold it for a while.
     private static void ResumePatiently(Smc handle, int milliseconds)
     {
@@ -329,7 +336,7 @@ internal static partial class CoolingHardware
         while (true)
         {
             try { handle.Resume(); return; }
-            catch (IOException) { if (clock.ElapsedMilliseconds > milliseconds) throw; }
+            catch (IOException) { if (clock.ElapsedMilliseconds > milliseconds) throw; Thread.Sleep(50); }
         }
     }
 

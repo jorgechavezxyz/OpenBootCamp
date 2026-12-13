@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.Diagnostics;
 using System.ServiceProcess;
@@ -48,8 +49,42 @@ internal sealed class TouchBarService : ServiceBase
     protected override void OnSessionChange(SessionChangeDescription change)
     {
         if (change.Reason == SessionChangeReason.SessionLogon)
-            ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(5000)) ThrottleStopAddon.Keep(false); });
+            ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(5000)) { ThrottleStopAddon.Keep(false); ScheduleGuard(); } });
     }
+
+    // ── ThrottleStop guard: it may change BD PROCHOT and nothing else ──
+    private void CaptureCpuBaseline()
+    {
+        PowerLimitsService p = powerLimits;
+        if (p == null || !ThrottleStopAddon.Installed) return;
+        bool other;
+        if (ThrottleStopAddon.Running(out other) || other) return;   // only a clean baseline
+        try { p.CaptureBaseline(); } catch (Exception ex) { TouchBarLog.Write("ThrottleStop guard: " + ex.Message); }
+    }
+
+    private void GuardThrottleStop()
+    {
+        PowerLimitsService p = powerLimits;
+        if (p == null || !ThrottleStopAddon.Installed || ThrottleStopAddon.Blocked) return;
+        bool other;
+        bool ours = ThrottleStopAddon.Running(out other);
+        if (!p.HasBaseline) { if (!ours && !other) CaptureCpuBaseline(); return; }
+        if (!ours) return;   // only ours is held to this; a user's own copy is theirs
+        List<string> changed;
+        try { changed = p.CheckBaseline(false); } catch (Exception ex) { TouchBarLog.Write("ThrottleStop guard: " + ex.Message); return; }
+        if (changed.Count == 0) return;
+        ThrottleStopAddon.Block();   // stop it first, or it writes the registers again
+        try { changed = p.CheckBaseline(true); } catch (Exception) { }
+        TouchBarLog.Write("ThrottleStop guard: ThrottleStop changed CPU settings other than BD PROCHOT (" + string.Join("; ", changed.ToArray()) + "). Stopped it until Windows restarts.");
+    }
+
+    // A check shortly after each start, as well as every 5 minutes.
+    private void ScheduleGuard()
+    {
+        ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(30000)) GuardThrottleStop(); });
+    }
+
+    private long lastResume = Environment.TickCount - 60000;
 
     protected override void OnStart(string[] args)
     {
@@ -60,7 +95,9 @@ internal sealed class TouchBarService : ServiceBase
     protected override void OnStop()
     {
         stop.Set();
-        if (worker != null) worker.Join(5000);
+        // Teardown (Wi-Fi watcher, Touch Bar host, drivers) can take longer than the default wait.
+        RequestAdditionalTime(20000);
+        if (worker != null && !worker.Join(18000)) TouchBarLog.Write("Service: shutdown timed out.");
     }
 
     private TouchBarHost host;
@@ -73,7 +110,11 @@ internal sealed class TouchBarService : ServiceBase
     {
         if (status == PowerBroadcastStatus.ResumeSuspend || status == PowerBroadcastStatus.ResumeAutomatic)
         {
-            lock (hostLock) if (host != null) host.Reconnect();   // never a host the loop is disposing
+            // Windows sends both on a wake with a user present: do the work once.
+            long now = Environment.TickCount;
+            if (now - Interlocked.Exchange(ref lastResume, now) < 10000) return true;
+            // Off the service control thread: the loop can hold hostLock for seconds.
+            ThreadPool.QueueUserWorkItem(delegate { lock (hostLock) if (host != null) host.Reconnect(); });   // never a host the loop is disposing
             PowerLimitsService p = powerLimits;
             if (p != null)
                 ThreadPool.QueueUserWorkItem(delegate
@@ -87,9 +128,9 @@ internal sealed class TouchBarService : ServiceBase
                 });
             ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(10000)) RestoreAbandonedFans(); });
             // ThrottleStop add-on: restart it so BD PROCHOT is applied again after sleep.
-            ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(3000)) ThrottleStopAddon.Keep(true); });
+            ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(3000)) { ThrottleStopAddon.Keep(true); ScheduleGuard(); } });
             WifiRecovery w = wifi;
-            if (w != null) ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(15000)) w.CheckDevice(); });
+            if (w != null) ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(15000)) try { w.CheckDevice(); } catch (Exception ex) { TouchBarLog.Write("Wi-Fi check: " + ex.Message); } });
         }
         return true;
     }
@@ -114,6 +155,7 @@ internal sealed class TouchBarService : ServiceBase
         catch (Exception) { }
         try { powerLimits = PowerLimitsService.Start(); }
         catch (Exception ex) { TouchBarLog.Write("Power limits unavailable: " + ex.Message); }
+        CaptureCpuBaseline();
         try { wifi = WifiRecovery.Start(); }
         catch (Exception ex) { TouchBarLog.Write("Wi-Fi recovery unavailable: " + ex.Message); }
         try { wanted = GlobalEvent(WantedName, false); released = GlobalEvent(ReleasedName, true); released.Set(); }
@@ -130,14 +172,21 @@ internal sealed class TouchBarService : ServiceBase
                 if (Interlocked.CompareExchange(ref repairing, 1, 0) == 0)
                     ThreadPool.QueueUserWorkItem(delegate
                     {
-                        try { TouchBarInboxSetup.RepairIfReverted(); }
-                        catch (Exception ex) { TouchBarLog.Write("Touch Bar driver check: " + ex.Message); }
-                        finally { Interlocked.Exchange(ref repairing, 0); }
-                        // Also starts the ThrottleStop add-on at boot, and again if it ever stops.
-                        ThrottleStopAddon.Keep(false);
-                        // And catches a Wi-Fi device left in an error state that no event reported.
-                        WifiRecovery w = wifi;
-                        if (w != null) w.CheckDevice();
+                        try
+                        {
+                            try { TouchBarInboxSetup.RepairIfReverted(); }
+                            catch (Exception ex) { TouchBarLog.Write("Touch Bar driver check: " + ex.Message); }
+                            // Also starts the ThrottleStop add-on at boot, and again if it ever stops,
+                            // and checks it changed nothing but BD PROCHOT.
+                            GuardThrottleStop();
+                            ThrottleStopAddon.Keep(false);
+                            ScheduleGuard();
+                            // And catches a Wi-Fi device left in an error state that no event reported.
+                            WifiRecovery w = wifi;
+                            if (w != null) w.CheckDevice();
+                        }
+                        catch (Exception ex) { TouchBarLog.Write("Service check: " + ex.Message); }
+                        finally { Interlocked.Exchange(ref repairing, 0); }   // a slow check never overlaps the next
                     });
             }
             try

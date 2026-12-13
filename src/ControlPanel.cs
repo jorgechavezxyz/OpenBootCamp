@@ -641,7 +641,13 @@ internal sealed partial class ControlPanel : Form
         catch (Exception ex) { error = ex.Message; }
         if (IsDisposed) return;
         touchSetup.Enabled = true;
-        if (error != null) { status.Text = error; await UpdateTouchBarStatus(); return; }
+        if (error != null)
+        {
+            status.Text = error;
+            await UpdateTouchBarStatus();
+            if (!install && touchBarPath != null) await StartTouchBar();   // Restore failed: give the bar back
+            return;
+        }
         for (int i = 0; i < 20; i++)
         {
             await UpdateTouchBarStatus();
