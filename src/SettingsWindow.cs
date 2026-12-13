@@ -105,7 +105,17 @@ internal sealed partial class ControlPanel
             wifi.Checked = wifiRecoveryState == true;
             wifi.Enabled = false;   // until the service answers
             bool loading = true;
-            System.Threading.Tasks.Task.Run(() => PowerClient.WifiRecovery(null)).ContinueWith(t =>
+            // The service handles one request at a time, so a busy moment (fan readings) can make one
+            // query time out: try a few times before giving up.
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                for (int attempt = 0; ; attempt++)
+                {
+                    bool? state = PowerClient.WifiRecovery(null);
+                    if (state.HasValue || attempt == 3) return state;
+                    System.Threading.Thread.Sleep(700);
+                }
+            }).ContinueWith(t =>
             {
                 if (dialog.IsDisposed) return;
                 try
@@ -115,6 +125,7 @@ internal sealed partial class ControlPanel
                         wifiRecoveryState = t.Result;
                         wifi.Checked = t.Result == true;
                         wifi.Enabled = !preview && t.Result.HasValue;
+                        if (!t.Result.HasValue && !preview) wifi.Text = "Fix Wi-Fi automatically (service not responding)";
                         loading = false;
                     });
                 }

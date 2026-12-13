@@ -35,6 +35,7 @@ internal static class TrackpadGestures
     private static readonly int[] Floors = { 200, 260, 340 };
     private static volatile bool enabled = ReadBool("TrackpadImprovements", true), secondary = ReadBool("TwoFingerSecondaryClick", true),
         force = ReadBool("ForceClick", true), haptic = ReadBool("ForceClickHaptic", true);
+    private static volatile bool forceVerified;
     private static volatile int forcePressure = ReadInt("ForceClickPressure", 1, 2), forceAction = ReadInt("ForceClickAction", 0, 5);
 
     internal static bool Enabled { get { return enabled; } set { enabled = value; Write("TrackpadImprovements", value ? 1 : 0); if (!value) ReleaseRight(); } }
@@ -44,9 +45,50 @@ internal static class TrackpadGestures
     internal static int ForcePressure { get { return forcePressure; } set { forcePressure = Math.Max(0, Math.Min(2, value)); Write("ForceClickPressure", forcePressure); } }
     internal static int ForceAction { get { return forceAction; } set { forceAction = Math.Max(0, Math.Min(Actions.Length - 1, value)); Write("ForceClickAction", forceAction); } }
 
+    // Trackpads whose pressure report and haptic actuator we have verified. Force click and haptics
+    // are offered only on these; two-finger right click works on any Precision Touchpad.
+    // 05AC:0277 = MacBook Pro 13" 2018-2019 (A1989/A2159).
+    private static readonly int[] ForceTouchVerified = { 0x0277 };
+
+    // A Windows Precision Touchpad is present (two-finger right click can work).
+    internal static bool TouchpadPresent { get { return Touchpads().Count > 0; } }
+
+    // A trackpad on the verified list is present (force click and haptics).
+    internal static bool ForceTouchSupported
+    {
+        get { foreach (int[] t in Touchpads()) if (t[0] == 0x05AC && Array.IndexOf(ForceTouchVerified, t[1]) >= 0) return true; return false; }
+    }
+
+    // Vendor and product id of every raw-input Precision Touchpad (usage page 0x0D, usage 0x05).
+    private static System.Collections.Generic.List<int[]> Touchpads()
+    {
+        var found = new System.Collections.Generic.List<int[]>();
+        try
+        {
+            uint count = 0, entry = (uint)(IntPtr.Size * 2);
+            if (GetRawInputDeviceList(null, ref count, entry) != 0 || count == 0) return found;
+            var list = new byte[count * entry];
+            int got = (int)GetRawInputDeviceList(list, ref count, entry);
+            for (int i = 0; i < got; i++)
+            {
+                IntPtr dev = IntPtr.Size == 8 ? new IntPtr(BitConverter.ToInt64(list, (int)(i * entry))) : new IntPtr(BitConverter.ToInt32(list, (int)(i * entry)));
+                var info = new byte[32];
+                BitConverter.GetBytes(32).CopyTo(info, 0);
+                uint size = 32;
+                if (GetRawInputDeviceInfo(dev, 0x2000000b, info, ref size) == unchecked((uint)-1)) continue;
+                if (BitConverter.ToInt32(info, 4) != 2) continue;   // RIM_TYPEHID
+                if (BitConverter.ToUInt16(info, 20) == 0x0D && BitConverter.ToUInt16(info, 22) == 0x05)
+                    found.Add(new[] { BitConverter.ToInt32(info, 8), BitConverter.ToInt32(info, 12) });
+            }
+        }
+        catch (Exception) { }
+        return found;
+    }
+
     internal static void Start()
     {
         if (thread != null || System.Diagnostics.Process.GetCurrentProcess().SessionId == 0) return;
+        forceVerified = ForceTouchSupported;
         thread = new Thread(Run) { IsBackground = true, Name = "Trackpad gestures", Priority = ThreadPriority.Highest };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
@@ -84,10 +126,40 @@ internal static class TrackpadGestures
         if (GetRawInputData(handle, 0x10000003, buffer, ref size, header) == unchecked((uint)-1)) return;
         int off = (int)header;
         int each = BitConverter.ToInt32(buffer, off), count = BitConverter.ToInt32(buffer, off + 4);
-        if (each != 50 || count < 1 || off + 8 + each * count > size) return;   // not Apple's report layout
+        if (each < 1 || count < 1 || off + 8 + each * count > size) return;
+        if (each != 50) { OnGenericReports(handle, off, each, count); return; }   // not Apple's report layout
         // A busy system delivers several reports at once: handle each, so no press or release is missed.
         for (int i = 0; i < count; i++)
             if (buffer[off + 8 + each * i] == 5) OnReport(off + 8 + each * i);
+    }
+
+    // Any other Precision Touchpad: read just the contact count through its HID descriptor, which
+    // is all two-finger right click needs.
+    private static IntPtr preparsedFor;
+    private static byte[] preparsed;
+    private static void OnGenericReports(IntPtr handle, int off, int each, int count)
+    {
+        IntPtr device = IntPtr.Size == 8 ? new IntPtr(BitConverter.ToInt64(buffer, 8)) : new IntPtr(BitConverter.ToInt32(buffer, 8));
+        if (device != preparsedFor || preparsed == null)
+        {
+            uint size = 0;
+            GetRawInputDeviceInfo(device, 0x20000005, null, ref size);
+            if (size == 0 || size > 1 << 20) return;
+            var data = new byte[size];
+            if (GetRawInputDeviceInfo(device, 0x20000005, data, ref size) == unchecked((uint)-1)) return;
+            preparsed = data; preparsedFor = device;
+        }
+        var report = new byte[each];
+        for (int i = 0; i < count; i++)
+        {
+            Buffer.BlockCopy(buffer, off + 8 + each * i, report, 0, each);
+            uint value;
+            if (HidP_GetUsageValue(0, 0x0D, 0, 0x54, out value, preparsed, report, (uint)each) != 0x00110000) continue;
+            // In hybrid mode only a frame's first report carries the count; the rest say 0.
+            if (value == 0) continue;
+            contacts = (int)value;
+            lastReport = Environment.TickCount;
+        }
     }
 
     private static void OnReport(int r)
@@ -117,7 +189,7 @@ internal static class TrackpadGestures
         if (clickPressure == 0) clickPressure = Math.Max(max, 60);   // the force the first click took
         int level = forcePressure;
         int threshold = Math.Max(Floors[level], (int)(clickPressure * Ratios[level]));
-        if (!forced && max >= threshold && !converting && enabled && force) { forced = true; ForceClicked(); }
+        if (!forced && max >= threshold && !converting && enabled && force && forceVerified) { forced = true; ForceClicked(); }
         else if (forced && max < threshold * 0.6) forced = false;   // ease off to arm it again
     }
 
@@ -229,9 +301,9 @@ internal static class TrackpadGestures
         var list = new char[length];
         if (CM_Get_Device_Interface_List(ref hid, null, list, length, 0) != 0) return null;
         foreach (string path in new string(list).Split('\0'))
-            if (path.IndexOf("vid_05ac&pid_0277&mi_03", StringComparison.OrdinalIgnoreCase) >= 0
-                || path.IndexOf("vid_05ac&pid_027", StringComparison.OrdinalIgnoreCase) >= 0 && path.IndexOf("&mi_03", StringComparison.OrdinalIgnoreCase) >= 0)
-                return path;
+            foreach (int pid in ForceTouchVerified)
+                if (path.IndexOf("vid_05ac&pid_" + pid.ToString("x4") + "&mi_03", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return path;
         return null;
     }
 
@@ -268,6 +340,9 @@ internal static class TrackpadGestures
     [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
     [StructLayout(LayoutKind.Explicit, Size = 40)] private struct KEYINPUTS { [FieldOffset(0)] public uint type; [FieldOffset(8)] public KEYBDINPUT ki; }
     [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] d, uint n, uint size);
+    [DllImport("user32.dll")] private static extern uint GetRawInputDeviceList(byte[] list, ref uint count, uint size);
+    [DllImport("user32.dll")] private static extern uint GetRawInputDeviceInfo(IntPtr device, uint command, byte[] data, ref uint size);
+    [DllImport("hid.dll")] private static extern int HidP_GetUsageValue(int type, ushort page, ushort collection, ushort usage, out uint value, byte[] preparsed, byte[] report, uint length);
     [DllImport("user32.dll")] private static extern uint GetRawInputData(IntPtr h, uint cmd, byte[] data, ref uint size, uint header);
     [DllImport("user32.dll")] private static extern IntPtr SetWindowsHookEx(int id, HookProc p, IntPtr module, uint thread);
     [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);

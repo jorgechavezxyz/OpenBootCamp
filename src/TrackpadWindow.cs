@@ -47,10 +47,23 @@ internal sealed partial class ControlPanel
             pressure.SelectedIndex = TrackpadGestures.ForcePressure;
             action.SelectedIndex = TrackpadGestures.ForceAction;
             haptic.Checked = TrackpadGestures.ForceHaptic;
+            bool pad = TrackpadGestures.TouchpadPresent, forceOk = TrackpadGestures.ForceTouchSupported;
+            if (!forceOk)
+            {
+                force.Checked = haptic.Checked = false;
+                force.Text = "Force click (not available on this trackpad yet)";
+            }
+            if (!pad)
+            {
+                enabled.Checked = secondary.Checked = false;
+                enabled.Text = "Trackpad improvements (no Precision Touchpad found)";
+            }
             Action sync = delegate
             {
-                secondary.Enabled = force.Enabled = enabled.Checked;
-                pressure.Enabled = action.Enabled = haptic.Enabled = enabled.Checked && force.Checked;
+                enabled.Enabled = pad;
+                secondary.Enabled = pad && enabled.Checked;
+                force.Enabled = forceOk && enabled.Checked;
+                pressure.Enabled = action.Enabled = haptic.Enabled = forceOk && enabled.Checked && force.Checked;
             };
             sync();
             enabled.CheckedChanged += delegate { TrackpadGestures.Enabled = enabled.Checked; sync(); };
