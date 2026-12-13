@@ -207,9 +207,15 @@ internal sealed partial class ControlPanel : Form
             }
             if (!created)
             {
-                // An elevated relaunch (--read-fans) waits for the copy it replaces to exit.
+                // An elevated relaunch (--read-fans), or a restart after a crash or hang, waits for the
+                // copy it replaces to exit.
                 bool acquired = false;
-                if (Array.IndexOf(args, "--read-fans") >= 0)
+                if (Array.IndexOf(args, AppRecovery.RelaunchArg) >= 0)
+                {
+                    AppRecovery.WaitForPrevious(args);
+                    try { acquired = instance.WaitOne(10000); } catch (System.Threading.AbandonedMutexException) { acquired = true; }
+                }
+                else if (Array.IndexOf(args, "--read-fans") >= 0)
                     try { acquired = instance.WaitOne(10000); } catch (System.Threading.AbandonedMutexException) { acquired = true; }
                 if (!acquired)
                 {
@@ -275,6 +281,7 @@ internal sealed partial class ControlPanel : Form
             SetUpTray();
             ListenForShow();
             StartAppGuard();
+            AppRecovery.Start(this);
         }
         Shown += async delegate
         {

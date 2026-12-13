@@ -78,19 +78,21 @@ internal sealed class WifiRecovery : IDisposable
         watcher.Enabled = true;
         TouchBarLog.Write("Wi-Fi recovery watching " + service + ".");
         // A failure from before the service started (or restarted) would otherwise go unnoticed.
-        ThreadPool.QueueUserWorkItem(_ =>
+        ThreadPool.QueueUserWorkItem(_ => CheckDevice());
+    }
+
+    // The driver failed after Wi-Fi last connected, and it still isn't connected: that failure was
+    // missed (service not running, event lost, ...), so restart the adapter now.
+    private void CheckMissedFailure()
+    {
+        try
         {
-            CheckDevice();
-            // The driver failed after Wi-Fi last connected, and it still isn't connected: that failure
-            // was missed (service not running, or dropped), so restart the adapter now.
-            try
-            {
-                DateTime since = LastConnected(), day = DateTime.UtcNow.AddDays(-1);   // not an old failure on a Mac that now uses Ethernet
-                if (!Connected() && !LastFailureBefore(since > day ? since : day))
-                    Recover("a failure since Wi-Fi last connected left it disconnected");
-            }
-            catch (Exception ex) { TouchBarLog.Write("Wi-Fi check: " + ex.Message); }
-        });
+            if (Connected()) return;
+            DateTime since = LastConnected(), day = DateTime.UtcNow.AddDays(-1);   // not an old failure on a Mac that now uses Ethernet
+            if (!LastFailureBefore(since > day ? since : day))
+                Recover("a failure since Wi-Fi last connected left it disconnected");
+        }
+        catch (Exception ex) { TouchBarLog.Write("Wi-Fi check: " + ex.Message); }
     }
 
     // Called after resume too: a Wi-Fi device left in an error state is restarted.
@@ -115,16 +117,25 @@ internal sealed class WifiRecovery : IDisposable
                         // 10 cannot start, 31 driver not working, 43 device reported a problem.
                         // Others (22 = disabled by the user, ...) are left alone.
                         if (code == 10 || code == 31 || code == 43)
+                        {
                             Recover("device problem code " + code);
+                            return;
+                        }
                     }
         }
         catch (Exception ex) { TouchBarLog.Write("Wi-Fi check: " + ex.Message); }
+        CheckMissedFailure();
     }
 
     private void Recover(string reason)
     {
         if (!Enabled) { TouchBarLog.Write("Wi-Fi failure (recovery off): " + reason); return; }
-        if (stopping || !Monitor.TryEnter(gate)) return;   // a recovery is already running
+        if (stopping) return;
+        if (!Monitor.TryEnter(gate))
+        {
+            // A restart is running: it checks for failures logged during it when it ends.
+            return;
+        }
         try
         {
             DateTime now = DateTime.UtcNow;
@@ -138,29 +149,22 @@ internal sealed class WifiRecovery : IDisposable
                 return;
             }
             if (now - windowStart > TimeSpan.FromHours(1)) { windowStart = now; recentCount = 0; }
-            if (recentCount >= 4)
+            if (recentCount >= MaxPerHour)
             {
                 // Don't loop, but don't give up for good either: look again when the hour is over.
-                TouchBarLog.Write("Wi-Fi recovery paused: 4 restarts in the last hour.");
+                TouchBarLog.Write("Wi-Fi recovery paused: " + MaxPerHour + " restarts in the last hour.");
                 Recheck(windowStart.AddHours(1) - now, "still failing after a pause: " + reason);
                 return;
             }
             recentCount++;
-            TouchBarLog.Write("Wi-Fi failure, restarting the adapter: " + reason);
+            DateTime started = DateTime.UtcNow;
+            TouchBarLog.Write("Wi-Fi failure, restarting the adapter (" + recentCount + " this hour): " + reason);
             Publish("busy", "Restarting the Wi-Fi adapter. This can take a minute or two.");
             bool ok = false;
             string detail;
             try
             {
-                using (ManagementObject adapter = Adapter())
-                {
-                    if (adapter == null) throw new InvalidOperationException("The Wi-Fi adapter is missing.");
-                    uint rc = Convert.ToUInt32(adapter.InvokeMethod("Disable", null));
-                    if (rc != 0) throw new InvalidOperationException("Windows refused to turn the adapter off (code " + rc + ").");
-                    Thread.Sleep(3000);
-                    rc = Convert.ToUInt32(adapter.InvokeMethod("Enable", null));
-                    if (rc != 0) throw new InvalidOperationException("Windows refused to turn the adapter back on (code " + rc + ").");
-                }
+                RestartAdapter();
                 for (int i = 0; i < 30 && !ok && !stopping; i++)
                 {
                     Thread.Sleep(1000);
@@ -177,8 +181,12 @@ internal sealed class WifiRecovery : IDisposable
             last = DateTime.UtcNow;
             TouchBarLog.Write("Wi-Fi recovery: " + detail);
             Publish(ok ? "ok" : "fail", detail);
+            bool failedDuring = false;
+            try { failedDuring = !LastFailureBefore(started.AddSeconds(5)); } catch (Exception) { }
             // Not back yet: try once more after the quiet period instead of leaving it broken.
             if (!ok) Recheck(Quiet, "did not come back after a restart");
+            // The driver failed again while the restart ran (that event wasn't acted on): look again.
+            else if (failedDuring) Recheck(Quiet, "the driver failed again during the restart");
             // On, but Windows wouldn't rejoin a network: that is still no Wi-Fi. Look again shortly
             // (ask Windows to reconnect first; restart once more only if that doesn't work).
             else if (!stopping && !Connected()) Recheck(Quiet, "on but not connected to a network after a restart", true);
@@ -187,20 +195,51 @@ internal sealed class WifiRecovery : IDisposable
     }
 
     private volatile bool stopping;
-    private int recheckQueued;
 
     // Looks at the adapter again after a delay and restarts it if it still isn't working.
     // Events within this long of a restart are treated as part of the same failure. It was 90 s, but
     // the driver can really fail again within a minute, and Wi-Fi stayed down for that whole wait.
     private static readonly TimeSpan Quiet = TimeSpan.FromSeconds(30);
 
+    // Restarts allowed per hour before recovery pauses until the hour is over (it was 4: a bad
+    // Broadcom day can need more than that).
+    private const int MaxPerHour = 15;
+
+    private readonly object recheckLock = new object();
+    private Timer recheckTimer;
+    private DateTime recheckDue = DateTime.MaxValue;
+    private string recheckReason;
+    private bool recheckNeedNetwork;
+
+    // One pending check: a sooner one replaces a later one (a check an hour away never hides one due
+    // in 30 seconds).
     private void Recheck(TimeSpan delay, string reason, bool needNetwork = false)
     {
-        if (Interlocked.Exchange(ref recheckQueued, 1) != 0) return;
-        ThreadPool.QueueUserWorkItem(_ =>
+        if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
+        delay += TimeSpan.FromSeconds(2);
+        DateTime due = DateTime.UtcNow + delay;
+        lock (recheckLock)
         {
-            Thread.Sleep(delay + TimeSpan.FromSeconds(2));
-            Interlocked.Exchange(ref recheckQueued, 0);
+            if (stopping || due >= recheckDue) return;
+            recheckDue = due;
+            recheckReason = reason;
+            recheckNeedNetwork = needNetwork;
+            if (recheckTimer == null) recheckTimer = new Timer(_ => RunRecheck(), null, Timeout.Infinite, Timeout.Infinite);
+            recheckTimer.Change(delay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void RunRecheck()
+    {
+        string reason;
+        bool needNetwork;
+        lock (recheckLock)
+        {
+            reason = recheckReason;
+            needNetwork = recheckNeedNetwork;
+            recheckDue = DateTime.MaxValue;
+        }
+        {
             if (stopping) return;
             if (!AdapterWorkingSafe()) { Recover(reason); return; }
             if (!needNetwork) return;
@@ -212,7 +251,40 @@ internal sealed class WifiRecovery : IDisposable
             }
             catch (Exception ex) { TouchBarLog.Write("Wi-Fi check: " + ex.Message); }
             Recover(reason);
-        });
+        }
+    }
+
+    // Turns the adapter off and on. Windows' device calls can hang on a stuck driver, so each step
+    // has a time limit, and pnputil's device restart is the fallback.
+    private void RestartAdapter()
+    {
+        string wmiError = null;
+        try
+        {
+            bool done = System.Threading.Tasks.Task.Run(() =>
+            {
+                using (ManagementObject adapter = Adapter())
+                {
+                    if (adapter == null) throw new InvalidOperationException("The Wi-Fi adapter is missing.");
+                    uint rc = Convert.ToUInt32(adapter.InvokeMethod("Disable", null));
+                    if (rc != 0) throw new InvalidOperationException("Windows refused to turn the adapter off (code " + rc + ").");
+                    Thread.Sleep(3000);
+                    rc = Convert.ToUInt32(adapter.InvokeMethod("Enable", null));
+                    if (rc != 0) throw new InvalidOperationException("Windows refused to turn the adapter back on (code " + rc + ").");
+                }
+            }).Wait(TimeSpan.FromSeconds(60));
+            if (done) return;
+            wmiError = "Windows didn't finish turning the adapter off and on within a minute";
+        }
+        catch (AggregateException ex) { wmiError = ex.InnerException != null ? ex.InnerException.Message : ex.Message; }
+        TouchBarLog.Write("Wi-Fi recovery: " + wmiError + "; restarting the device with pnputil.");
+        var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), "/restart-device \"" + pnpId + "\"")
+        { UseShellExecute = false, CreateNoWindow = true };
+        using (var p = System.Diagnostics.Process.Start(info))
+        {
+            if (!p.WaitForExit(90000)) throw new InvalidOperationException(wmiError + ", and the device restart didn't finish either.");
+            if (p.ExitCode != 0 && p.ExitCode != 3010) throw new InvalidOperationException(wmiError + "; the device restart failed (" + p.ExitCode + ").");
+        }
     }
 
     private bool AdapterWorkingSafe()
@@ -355,6 +427,7 @@ internal sealed class WifiRecovery : IDisposable
     public void Dispose()
     {
         stopping = true;
+        lock (recheckLock) if (recheckTimer != null) { recheckTimer.Dispose(); recheckTimer = null; }
         if (watcher != null) watcher.Enabled = false;
         if (!Monitor.TryEnter(gate, 10000)) return;   // let a running restart finish first
         Monitor.Exit(gate);
