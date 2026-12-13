@@ -187,7 +187,15 @@ internal static class TouchBarInboxSetup
     internal static string Install()
     {
         var log = new StringBuilder();
-        BindInbox(log);
+        try { BindInbox(log); }
+        catch (Exception ex)
+        {
+            // The first step already moved the Touch Bar off Apple's USB configuration: undo it, so a
+            // failed setup can't leave the display with no driver (a black bar).
+            log.AppendLine("Touch Bar setup failed: " + ex.Message + ". Undoing it.");
+            try { log.AppendLine(ResetDevices()); } catch (Exception undo) { log.AppendLine("Undo failed: " + undo.Message); }
+            throw new IOException(ex.Message + " Setup was undone; the Touch Bar is back on " + (DisplayWorking() ? "its previous driver." : "no driver: reinstall the Boot Camp drivers or try setup again."), ex);
+        }
         try { log.AppendLine(TouchBarFnSession.Install()); }
         catch (Exception ex) { log.AppendLine("Fn key tracking unavailable: " + ex.Message); }
         try { log.AppendLine(TouchBarService.Install()); }
@@ -229,9 +237,8 @@ internal static class TouchBarInboxSetup
                 // the bar stays black. Bind Apple's own signed driver again if Windows still has it.
                 if (d.DriverInfPath != null && d.ProblemCode != 28) return;
                 lastRepair = DateTime.UtcNow;
-                TouchBarLog.Write("Touch Bar display has no driver (" + d + "); binding Apple's driver.");
-                try { TouchBarLog.Write(EnsureApple()); }
-                catch (Exception ex) { TouchBarLog.Write("Touch Bar driver repair failed: " + ex.Message); }
+                TouchBarLog.Write("Touch Bar display has no driver (" + d + ").");
+                RepairDriverless();
                 return;
             }
             bool serial = d.DriverInfPath != null && d.DriverInfPath.Equals("usbser.inf", StringComparison.OrdinalIgnoreCase);
@@ -243,6 +250,129 @@ internal static class TouchBarInboxSetup
             catch (Exception ex) { TouchBarLog.Write("Touch Bar repair failed: " + ex.Message + " " + log); }
             return;
         }
+        // No display interface at all: the Touch Bar sits in its plain keyboard configuration (Apple's
+        // AppleDFR or Windows' HID driver on the parent) and, without Apple's display driver to switch it
+        // over, nothing ever draws on it.
+        if (on != 1 && ParentPresent() && AppleDriverInStore() == null)
+        {
+            lastRepair = DateTime.UtcNow;
+            TouchBarLog.Write("Touch Bar has no display interface and Apple's display driver isn't installed.");
+            RepairDriverless();
+        }
+    }
+
+    private static bool ParentPresent()
+    {
+        foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302"))
+            if (d.InstanceId.Equals(Parent, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    // The display has no driver and openbootcamp's Touch Bar isn't chosen. First choice: Apple's own
+    // driver, if Windows has it (reset the devices so Windows picks it again, then bind it directly).
+    // If that isn't possible, openbootcamp's own Touch Bar (Windows' built-in drivers, a layout that
+    // looks like the standard one): a working bar is better than a black one.
+    // Test on a real Mac (elevated): reset the Touch Bar devices, which on a Mac without Apple's
+    // driver leaves the display with none (as reported in issue #1), then run the repair.
+    internal static string RepairTest()
+    {
+        var s = new StringBuilder();
+        s.AppendLine("Apple driver in store: " + (AppleDriverInStore() ?? "none"));
+        lastRepair = DateTime.MinValue;
+        RepairIfReverted();
+        foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01")) s.AppendLine("After repair: " + d + " problem " + d.ProblemCode);
+        s.AppendLine("Display working: " + DisplayWorking());
+        return s.ToString();
+    }
+
+    private static void RepairDriverless()
+    {
+        if (AppleDriverInStore() != null)
+        {
+            try
+            {
+                TouchBarLog.Write(ResetDevices());
+                TouchBarLog.Write(EnsureApple());
+            }
+            catch (Exception ex) { TouchBarLog.Write("Apple Touch Bar driver: " + ex.Message); }
+            if (DisplayWorking()) { TouchBarLog.Write("Touch Bar repaired with Apple's driver."); return; }
+        }
+        else TouchBarLog.Write("Apple's Touch Bar driver isn't installed in Windows.");
+        TouchBarLog.Write("Setting up openbootcamp's Touch Bar instead.");
+        var log = new StringBuilder();
+        try
+        {
+            BindInbox(log);
+            try { log.AppendLine(TouchBarFnSession.Install()); } catch (Exception ex) { log.AppendLine("Fn key tracking unavailable: " + ex.Message); }
+            SetChosen(true);   // from now on the regular repair keeps it bound
+            TouchBarLog.Write("Touch Bar repaired with openbootcamp's driver. " + log.ToString().Replace(Environment.NewLine, " "));
+        }
+        catch (Exception ex)
+        {
+            TouchBarLog.Write("Touch Bar repair failed: " + ex.Message + " " + log.ToString().Replace(Environment.NewLine, " "));
+            try { TouchBarLog.Write(ResetDevices()); } catch (Exception) { }
+        }
+    }
+
+    // Removes the Touch Bar's USB devices (and openbootcamp's configuration switch with them) and lets
+    // Windows find them again, so it picks the best driver it has.
+    private static string ResetDevices()
+    {
+        var log = new StringBuilder();
+        bool restart = false;
+        foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_"))
+        {
+            string output = PnpUtil.Run("/remove-device " + PnpUtil.Quote(d.InstanceId)).Output;
+            restart |= output.IndexOf("reboot", StringComparison.OrdinalIgnoreCase) >= 0;
+            log.AppendLine(output);
+        }
+        string parent = PnpUtil.Run("/remove-device " + PnpUtil.Quote(Parent)).Output;
+        restart |= parent.IndexOf("reboot", StringComparison.OrdinalIgnoreCase) >= 0;
+        log.AppendLine(parent);
+        // A device still open (by the app or the service) is only removed at the next restart: until
+        // then it is gone and nothing can be bound to it. Stop here; after the restart Windows finds it
+        // fresh and the service's repair runs.
+        if (restart)
+        {
+            TouchBarLog.Write("Touch Bar reset needs a restart to finish. " + log.ToString().Replace(Environment.NewLine, " "));
+            throw new IOException("Windows needs a restart to finish resetting the Touch Bar. Restart Windows; it is set up again automatically afterwards.");
+        }
+        log.AppendLine(PnpUtil.Run("/scan-devices").Output);
+        for (int i = 0; i < 20 && !DisplayPresent(); i++) Thread.Sleep(500);
+        return log.ToString().Trim();
+    }
+
+    private static bool DisplayPresent()
+    {
+        foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01")) return true;
+        return false;
+    }
+
+    // The display interface is there and has a working driver.
+    internal static bool DisplayWorking()
+    {
+        foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01"))
+            return d.DriverInfPath != null && d.ProblemCode == 0;
+        return false;
+    }
+
+    // An Apple-signed Touch Bar display INF in the driver store, or null.
+    private static string AppleDriverInStore()
+    {
+        string store = Path.Combine(Environment.SystemDirectory, @"DriverStore\FileRepository");
+        try
+        {
+            foreach (string dir in Directory.GetDirectories(store, "*dfr*"))
+                foreach (string inf in Directory.GetFiles(dir, "*.inf"))
+                {
+                    string text = File.ReadAllText(inf);
+                    if (text.IndexOf("PID_8302&MI_01", StringComparison.OrdinalIgnoreCase) >= 0
+                        && System.Text.RegularExpressions.Regex.IsMatch(text, @"(?im)^\s*\w*(Provider|Mfg|Manufacturer)\w*\s*=\s*""?Apple"))
+                        return inf;
+                }
+        }
+        catch (Exception) { }
+        return null;
     }
 
     private static void BindInbox(StringBuilder log)
@@ -269,10 +399,7 @@ internal static class TouchBarInboxSetup
         SetChosen(false);
         try { log.AppendLine(TouchBarService.Remove()); } catch (Exception ex) { log.AppendLine(ex.Message); }
         try { log.AppendLine(TouchBarFnSession.Remove()); } catch (Exception ex) { log.AppendLine(ex.Message); }
-        foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_"))
-            log.AppendLine(PnpUtil.Run("/remove-device " + PnpUtil.Quote(d.InstanceId)).Output);
-        log.AppendLine(PnpUtil.Run("/remove-device " + PnpUtil.Quote(Parent)).Output);
-        log.AppendLine(PnpUtil.Run("/scan-devices").Output);
+        log.AppendLine(ResetDevices());
         try { log.AppendLine(EnsureApple()); } catch (Exception ex) { log.AppendLine("Apple driver check: " + ex.Message); }
         return log.ToString();
     }
@@ -292,11 +419,11 @@ internal static class TouchBarInboxSetup
         bool apple = display.DriverProvider != null && display.DriverProvider.IndexOf("Apple", StringComparison.OrdinalIgnoreCase) >= 0;
         if (apple && display.ProblemCode == 0) return "Touch Bar display: " + display;
         string store = Path.Combine(Environment.SystemDirectory, @"DriverStore\FileRepository");
-        foreach (string dir in Directory.GetDirectories(store, "dfrdisplaykm.inf_*"))
+        foreach (string dir in Directory.GetDirectories(store, "*dfr*"))
+        foreach (string inf in Directory.GetFiles(dir, "*.inf"))
         {
-            string inf = Path.Combine(dir, "dfrdisplaykm.inf");
-            if (!File.Exists(inf)) continue;
             string text = File.ReadAllText(inf);
+            if (text.IndexOf("PID_8302&MI_01", StringComparison.OrdinalIgnoreCase) < 0) continue;   // not the display's INF (AppleDFR.inf is the parent's)
             var provider = System.Text.RegularExpressions.Regex.Match(text, @"(?im)^\s*Provider\s*=\s*(.+)$");
             var cls = System.Text.RegularExpressions.Regex.Match(text, @"(?im)^\s*ClassGuid\s*=\s*(\{[0-9a-f-]+\})");
             // The provider is usually a %string% token: accept the INF when Apple names it anywhere in its Strings.

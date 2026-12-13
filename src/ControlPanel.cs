@@ -174,6 +174,12 @@ internal sealed partial class ControlPanel : Form
             Environment.ExitCode = TouchBarDriverSetup.RunElevated(args[0] == "--touch-bar-setup" ? "install" : args[0] == "--touch-bar-fn-setup" ? "fn" : args[0] == "--touch-bar-service-setup" ? "service" : "restore");
             return;
         }
+        if (args.Length > 0 && args[0] == "--touch-bar-repair-test")
+        {
+            try { System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "T2Control-TouchBarRepairTest.log"), TouchBarInboxSetup.RepairTest()); Environment.ExitCode = 0; }
+            catch (Exception ex) { System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "T2Control-TouchBarRepairTest.log"), ex.ToString()); Environment.ExitCode = 1; }
+            return;
+        }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         bool preview = Array.IndexOf(args, "--preview") >= 0;
