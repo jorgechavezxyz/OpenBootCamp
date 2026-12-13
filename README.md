@@ -41,12 +41,13 @@ Apple stopped improving Boot Camp years ago. On Windows, an Intel Mac runs hot o
 | 🌡️ **Fans** | Auto, **Max** and custom **fan curves** on supported hardware. Single-fan Macs get a single curve. Max can run without a recognized CPU sensor. Curve requests full speed at 95 °C. |
 | ⚡ **CPU power** | **Quiet / Balanced / Turbo / Custom** presets that set real package power limits (PL1 sustained, PL2 burst). Built from a per-model database of Apple's measured limits and Intel's ratings, with a live watt readout. |
 | **Speed Shift EPP** | Set separate plugged-in and battery energy preferences in **Fans and Power → Speed Shift EPP**. Applies to the active Windows power plan on compatible hardware. |
-| ⌨️ **Touch Bar** | Custom layouts, per-app layouts, an Fn layer that looks like macOS, animated brightness and volume sliders, app and website keys — shown even on the lock screen. Uses Windows' own USB drivers, so Apple's driver can be restored at any time; if a Windows or Boot Camp update puts Apple's driver back, it repairs itself. |
+| ⌨️ **Touch Bar** | Custom layouts, per-app layouts, an Fn layer that looks like macOS, animated brightness, keyboard backlight and volume sliders that follow Windows' own settings, app and website keys — shown even on the lock screen. Uses Windows' own USB drivers, so Apple's driver can be restored at any time; if a Windows or Boot Camp update puts Apple's driver back, it repairs itself. |
 | 🧯 **ThrottleStop add-on** | Optional: turn off **BD PROCHOT** through a ThrottleStop copy you download. It runs hidden, and every other ThrottleStop feature stays off. See [THROTTLESTOP.md](docs/THROTTLESTOP.md). |
 | 🔋 **Battery** | Health, cycle count and a **charge limit** (50–100 %) stored in the SMC on compatible MacBooks with the signed Macs Fan Control SMC driver. |
 | 📶 **Wi-Fi recovery** | When the Wi-Fi driver hangs ("adapter is not functioning properly"), the adapter is restarted automatically, rejoined to your last network, and you get a notification instead of a reboot. Repeat failures, restarts that don't take, and failures missed while the service was stopped are retried too. |
 | 🧩 **Drivers** | The installer looks up your exact model in Apple's catalog, downloads the matching Boot Camp package, verifies it, and installs only the drivers your hardware is missing. Setup can install Precision Touchpad support on eligible older MacBooks. |
 | 🍎 **Startup Disk** | Restart once into macOS, Linux or another installed system, or make one the default (and switch back to Windows at any time). Writes the same NVRAM variables as macOS. Greyed out when there's nothing else to boot. |
+| 💡 **Keyboard backlight** | Set the keyboard backlight from the app or the Touch Bar. Like macOS, it can follow the room's light (the ambient light sensor), fades out after a minute without input and comes back at the next touch. |
 | 🩺 **Diagnostic report** | **Settings → Diagnostic report** probes the Touch Bar, drivers, firmware and battery, hides serial numbers and names, and opens a prefilled GitHub issue. |
 | 🧰 **Tools** | System check, audio and trackpad helpers, °C / °F / both, and a shortcut to Apple's Boot Camp Control Panel for keyboard and trackpad options. Apple's Boot Camp tray app can be blocked so it doesn't fight over the same settings. |
 
@@ -84,7 +85,7 @@ More detail is in [ROADMAP.md](docs/ROADMAP.md) and [TESTING.md](docs/TESTING.md
 
 ## Install
 
-Download `openbootcamp-setup-0.4.8.exe` from the [v0.4.8 pre-release](../../releases/tag/v0.4.8), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
+Download `openbootcamp-setup-0.4.9.exe` from the [v0.4.9 pre-release](../../releases/tag/v0.4.9), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
 
 - installs any **Apple drivers** your Mac is missing, straight from Apple, verified against Apple's catalog checksums;
 - installs the **fan control driver** (one checkbox, on by default): the Macs Fan Control release is downloaded, verified by SHA-256, and removed again, keeping only its signed SMC driver;
