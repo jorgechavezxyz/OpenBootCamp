@@ -605,13 +605,17 @@ internal sealed partial class ControlPanel : Form
         if (preview) { touchHeader.SetDetail("Preview"); return; }
         if (MacModels.Current.Fans >= 0 && !MacModels.Current.TouchBar) { touchHeader.SetDetail("Not on this Mac"); return; }
         string path = null;
+        bool displayWorks = true;
         try { path = await Task.Run(() => TouchBarDisplay.Find()); }
         catch (Exception ex) { Trace.WriteLine("Touch Bar discovery: " + ex.Message); }
+        // No driver of ours: is Apple's actually drawing on the bar, or is it black?
+        if (path == null)
+            try { displayWorks = await Task.Run(() => TouchBarInboxSetup.DisplayWorking()); } catch (Exception) { }
         touchBarPath = path;
         if (touchHeader.IsDisposed) return;
         if (path == null)
         {
-            touchHeader.SetDetail("Apple driver · not customizable");
+            touchHeader.SetDetail(displayWorks ? "Apple driver · not customizable" : "No display driver · set up to fix");
             touchSetup.Text = "Set up";
         }
         else

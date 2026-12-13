@@ -338,7 +338,71 @@ internal static class DisplayBrightness
 {
     private static readonly object Sync = new object();
 
+    // Windows' brightness setting (what its own slider shows) is kept in the active power plan, one
+    // value for mains and one for battery. With adaptive brightness on, the panel's actual level (what
+    // WMI reports) follows the room's light and differs from it, so the setting is what is read and
+    // written; WMI only when the power plan can't be used.
+    private static readonly Guid VideoGroup = new Guid("7516b95f-f776-4464-8c53-06167f40cc99");
+    private static readonly Guid BrightnessSetting = new Guid("aded5e82-b909-4619-9949-f5d71dac0bcb");
+
     internal static int Read()
+    {
+        int level;
+        if (ReadPlan(out level)) return level;
+        return ReadPanel();
+    }
+
+    private static bool OnBattery()
+    {
+        PowerStatus s;
+        return GetSystemPowerStatus(out s) && s.ACLineStatus == 0;
+    }
+
+    private static bool ReadPlan(out int level)
+    {
+        level = 0;
+        IntPtr scheme;
+        if (PowerGetActiveScheme(IntPtr.Zero, out scheme) != 0) return false;
+        try
+        {
+            Guid group = VideoGroup, setting = BrightnessSetting;
+            uint value;
+            uint r = OnBattery() ? PowerReadDCValueIndex(IntPtr.Zero, scheme, ref group, ref setting, out value)
+                                 : PowerReadACValueIndex(IntPtr.Zero, scheme, ref group, ref setting, out value);
+            if (r != 0 || value > 100) return false;
+            level = (int)value;
+            return true;
+        }
+        finally { LocalFree(scheme); }
+    }
+
+    private static bool WritePlan(int level)
+    {
+        IntPtr scheme;
+        if (PowerGetActiveScheme(IntPtr.Zero, out scheme) != 0) return false;
+        try
+        {
+            Guid group = VideoGroup, setting = BrightnessSetting;
+            uint r = OnBattery() ? PowerWriteDCValueIndex(IntPtr.Zero, scheme, ref group, ref setting, (uint)level)
+                                 : PowerWriteACValueIndex(IntPtr.Zero, scheme, ref group, ref setting, (uint)level);
+            // Re-applying the active plan is what makes Windows use the new value (as its own slider does).
+            return r == 0 && PowerSetActiveScheme(IntPtr.Zero, scheme) == 0;
+        }
+        finally { LocalFree(scheme); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PowerStatus { public byte ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag; public int BatteryLifeTime, BatteryFullLifeTime; }
+    [DllImport("kernel32.dll")] private static extern bool GetSystemPowerStatus(out PowerStatus status);
+    [DllImport("powrprof.dll")] private static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr scheme);
+    [DllImport("powrprof.dll")] private static extern uint PowerSetActiveScheme(IntPtr root, IntPtr scheme);
+    [DllImport("powrprof.dll")] private static extern uint PowerReadACValueIndex(IntPtr root, IntPtr scheme, ref Guid group, ref Guid setting, out uint value);
+    [DllImport("powrprof.dll")] private static extern uint PowerReadDCValueIndex(IntPtr root, IntPtr scheme, ref Guid group, ref Guid setting, out uint value);
+    [DllImport("powrprof.dll")] private static extern uint PowerWriteACValueIndex(IntPtr root, IntPtr scheme, ref Guid group, ref Guid setting, uint value);
+    [DllImport("powrprof.dll")] private static extern uint PowerWriteDCValueIndex(IntPtr root, IntPtr scheme, ref Guid group, ref Guid setting, uint value);
+    [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr memory);
+
+    private static int ReadPanel()
     {
         lock (Sync)
             using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
@@ -352,6 +416,10 @@ internal static class DisplayBrightness
     internal static void Set(int level)
     {
         level = Math.Max(0, Math.Min(100, level));
+        lock (Sync)
+        {
+            try { if (WritePlan(level)) return; } catch (Exception) { }
+        }
         lock (Sync)
             using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE"))
             using (var rows = searcher.Get())

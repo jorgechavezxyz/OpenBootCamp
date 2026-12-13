@@ -144,7 +144,9 @@ internal sealed class PowerLimitsService : IDisposable
         }
     }
 
-    private static byte[] FindModule() { return FindModule("IntelMSR.bin", ModuleHash); }
+    // Read and hashed once: Open retries every 30 s while PawnIO is missing.
+    private static byte[] moduleCache;
+    private static byte[] FindModule() { return moduleCache ?? (moduleCache = FindModule("IntelMSR.bin", ModuleHash)); }
 
     private static byte[] FindModule(string name, string hash)
     {
@@ -239,7 +241,7 @@ internal sealed class PowerLimitsService : IDisposable
                         if (Math.Abs(s.Pl1 - wanted1) > 0.2 || Math.Abs(s.Pl2 - wanted2) > 0.2)
                         {
                             try { Write(wanted1, wanted2); }
-                            catch (FirmwareLockedException) { wanted1 = wanted2 = 0; throw; }   // firmware lock: stop retrying every 10 s (other failures, like a stale handle after wake, keep retrying)
+                            catch (FirmwareLockedException) { wanted1 = wanted2 = 0; SaveSettings(); throw; }   // firmware lock: stop retrying every 10 s (other failures, like a stale handle after wake, keep retrying)
                         }
                     }
                     if (tick % 2 == 0) WatchFirmware();
@@ -433,6 +435,7 @@ internal sealed class PowerLimitsService : IDisposable
         // Unblock WaitForConnection.
         try { using (var c = new NamedPipeClientStream(".", PipeName)) c.Connect(200); } catch (Exception) { }
         lock (gate) CloseDriver();
+        if (sampleThread != null) sampleThread.Join(6000);
     }
 
     // ── ThrottleStop guard ──

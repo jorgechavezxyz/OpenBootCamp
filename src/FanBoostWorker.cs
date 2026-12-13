@@ -27,7 +27,13 @@ internal static class FanBoostWorker
                 RedirectStandardInput = true, RedirectStandardOutput = true
             };
             using (var worker = Process.Start(start))
-            using (stop.Register(() => SendStop(worker)))
+            // A worker stuck inside the driver ignores "stop": end it after 20 s, which closes its
+            // output and runs the fan restore below.
+            using (stop.Register(() =>
+            {
+                SendStop(worker);
+                ThreadPool.QueueUserWorkItem(delegate { try { if (!worker.WaitForExit(20000)) worker.Kill(); } catch (Exception) { } });
+            }))
             {
                 string result = null;
                 string error = null;

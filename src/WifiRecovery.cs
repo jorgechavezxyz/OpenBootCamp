@@ -260,6 +260,7 @@ internal sealed class WifiRecovery : IDisposable
     private void RestartAdapter()
     {
         string wmiError = null;
+        var abandoned = new int[1];
         try
         {
             bool done = System.Threading.Tasks.Task.Run(() =>
@@ -267,6 +268,9 @@ internal sealed class WifiRecovery : IDisposable
                 using (ManagementObject adapter = Adapter())
                 {
                     if (adapter == null) throw new InvalidOperationException("The Wi-Fi adapter is missing.");
+                    // Timed out and handed to pnputil: a late "off" here would undo its restart. (Once
+                    // turned off, it is always turned back on below.)
+                    if (Volatile.Read(ref abandoned[0]) != 0) return;
                     uint rc = Convert.ToUInt32(adapter.InvokeMethod("Disable", null));
                     if (rc != 0) throw new InvalidOperationException("Windows refused to turn the adapter off (code " + rc + ").");
                     Thread.Sleep(3000);
@@ -275,6 +279,7 @@ internal sealed class WifiRecovery : IDisposable
                 }
             }).Wait(TimeSpan.FromSeconds(60));
             if (done) return;
+            Volatile.Write(ref abandoned[0], 1);
             wmiError = "Windows didn't finish turning the adapter off and on within a minute";
         }
         catch (AggregateException ex) { wmiError = ex.InnerException != null ? ex.InnerException.Message : ex.Message; }
