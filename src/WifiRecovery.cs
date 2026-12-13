@@ -131,7 +131,7 @@ internal sealed class WifiRecovery : IDisposable
             // One failure often logs several events, so events right after a restart are not acted on
             // at once. But the adapter can really fail again that soon: look once more when the quiet
             // period ends (a new failure then gets its own restart).
-            TimeSpan quiet = TimeSpan.FromSeconds(90) - (now - last);
+            TimeSpan quiet = Quiet - (now - last);
             if (quiet > TimeSpan.Zero)
             {
                 Recheck(quiet, "failed again shortly after a restart: " + reason);
@@ -178,7 +178,10 @@ internal sealed class WifiRecovery : IDisposable
             TouchBarLog.Write("Wi-Fi recovery: " + detail);
             Publish(ok ? "ok" : "fail", detail);
             // Not back yet: try once more after the quiet period instead of leaving it broken.
-            if (!ok) Recheck(TimeSpan.FromSeconds(95), "did not come back after a restart");
+            if (!ok) Recheck(Quiet, "did not come back after a restart");
+            // On, but Windows wouldn't rejoin a network: that is still no Wi-Fi. Look again shortly
+            // (ask Windows to reconnect first; restart once more only if that doesn't work).
+            else if (!stopping && !Connected()) Recheck(Quiet, "on but not connected to a network after a restart", true);
         }
         finally { Monitor.Exit(gate); }
     }
@@ -187,14 +190,28 @@ internal sealed class WifiRecovery : IDisposable
     private int recheckQueued;
 
     // Looks at the adapter again after a delay and restarts it if it still isn't working.
-    private void Recheck(TimeSpan delay, string reason)
+    // Events within this long of a restart are treated as part of the same failure. It was 90 s, but
+    // the driver can really fail again within a minute, and Wi-Fi stayed down for that whole wait.
+    private static readonly TimeSpan Quiet = TimeSpan.FromSeconds(30);
+
+    private void Recheck(TimeSpan delay, string reason, bool needNetwork = false)
     {
         if (Interlocked.Exchange(ref recheckQueued, 1) != 0) return;
         ThreadPool.QueueUserWorkItem(_ =>
         {
             Thread.Sleep(delay + TimeSpan.FromSeconds(2));
             Interlocked.Exchange(ref recheckQueued, 0);
-            if (!stopping && !AdapterWorkingSafe()) Recover(reason);
+            if (stopping) return;
+            if (!AdapterWorkingSafe()) { Recover(reason); return; }
+            if (!needNetwork) return;
+            try
+            {
+                if (Connected()) return;
+                Reconnect();
+                if (Connected()) { TouchBarLog.Write("Wi-Fi recovery: reconnected without another restart."); Publish("ok", "Wi-Fi is connected again."); return; }
+            }
+            catch (Exception ex) { TouchBarLog.Write("Wi-Fi check: " + ex.Message); }
+            Recover(reason);
         });
     }
 
