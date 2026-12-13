@@ -83,6 +83,8 @@ openbootcamp is a small tray app plus a background service (`T2TouchBar`), so da
 
 More detail is in [ROADMAP.md](docs/ROADMAP.md) and [TESTING.md](docs/TESTING.md).
 
+The research behind all of this (device protocols, driver binding, SMC keys, trackpad haptics, and what didn't work) is documented in **[t2-mac-research](https://github.com/jorgechavezxyz/t2-mac-research)**.
+
 ## Install
 
 Download `openbootcamp-setup-0.4.9.exe` from the [v0.4.9 pre-release](../../releases/tag/v0.4.9), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
