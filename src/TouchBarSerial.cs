@@ -219,9 +219,21 @@ internal static class TouchBarInboxSetup
             chosen = key == null ? null : key.GetValue("TouchBarSetup");
         int on = 0;
         try { on = Convert.ToInt32(chosen); } catch (Exception) { }
-        if (on != 1 || DateTime.UtcNow - lastRepair < TimeSpan.FromHours(1)) return;
+        if (DateTime.UtcNow - lastRepair < TimeSpan.FromHours(1)) return;
         foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01"))
         {
+            if (on != 1)
+            {
+                // Apple's Touch Bar, but the display ended up with no driver at all (error 28, after a
+                // Boot Camp or Windows update or a half-finished driver change): nothing drives it and
+                // the bar stays black. Bind Apple's own signed driver again if Windows still has it.
+                if (d.DriverInfPath != null && d.ProblemCode != 28) return;
+                lastRepair = DateTime.UtcNow;
+                TouchBarLog.Write("Touch Bar display has no driver (" + d + "); binding Apple's driver.");
+                try { TouchBarLog.Write(EnsureApple()); }
+                catch (Exception ex) { TouchBarLog.Write("Touch Bar driver repair failed: " + ex.Message); }
+                return;
+            }
             bool serial = d.DriverInfPath != null && d.DriverInfPath.Equals("usbser.inf", StringComparison.OrdinalIgnoreCase);
             if (serial) return;
             lastRepair = DateTime.UtcNow;

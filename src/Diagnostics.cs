@@ -99,6 +99,9 @@ internal static class Probes
         if (!display) return "no Touch Bar display device found";
         if (String.Equals(displayDriver, "DFRDisplayKm", StringComparison.OrdinalIgnoreCase))
             return "display on Apple's driver (DFRDisplayKm): openbootcamp's Touch Bar is not set up, or a Boot Camp or Windows update put Apple's driver back. Run Touch Bar setup again.";
+        if (displayDriver == "" && devicePath == null)
+            return "display found with no driver (Device Manager error 28), so the Touch Bar is black: run Touch Bar setup, or reinstall Boot Camp's Touch Bar driver"
+                + ", expected " + expected;
         return "display found, driver " + (displayDriver == "" ? "none" : displayDriver)
             + (devicePath != null ? ", in use by openbootcamp" : ", not in use by openbootcamp")
             + ", expected " + expected

@@ -276,7 +276,19 @@ internal sealed partial class ControlPanel
         }
 
         if (mm.TouchBar || touchBar != null)
-            add(touchBar != null, "Touch Bar", touchBar ?? "Apple driver: run Touch Bar setup for custom layouts");
+        {
+            bool driverless = false;
+            if (touchBar == null)
+                try
+                {
+                    foreach (DeviceProperties d in DeviceProperties.FindPresent(@"USB\VID_05AC&PID_8302&MI_01"))
+                        driverless |= d.DriverInfPath == null || d.ProblemCode == 28;
+                }
+                catch (Exception) { }
+            add(touchBar != null, "Touch Bar", touchBar ?? (driverless
+                ? "No driver, so the Touch Bar is black. Run Touch Bar setup, or reinstall Boot Camp's Touch Bar driver for Apple's own bar (the service also tries to restore Apple's driver on its own)."
+                : "Apple driver: run Touch Bar setup for custom layouts"));
+        }
 
         MacBoot.Target mac = MacBoot.Find();
         add(mac != null, "macOS", mac != null ? "Found on partition " + mac.Number : "Not installed");
