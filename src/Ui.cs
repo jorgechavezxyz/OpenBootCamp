@@ -554,10 +554,11 @@ internal sealed class Check : UiControl
         Graphics g = Prepare(e);
         float size = S(22), radius = S(4);
         var box = new RectangleF(S(2), (Height - size) / 2f, size, size);
-        if (isChecked && Enabled)
+        if (isChecked)
         {
-            Theme.FillRound(g, Theme.Accent, box, radius);
-            Theme.Glyph(g, "", 13, Color.White, box);
+            // Disabled but ticked: same tick, dimmed, so the saved choice still shows.
+            Theme.FillRound(g, Enabled ? Theme.Accent : Color.FromArgb(70, Theme.Accent), box, radius);
+            Theme.Glyph(g, "", 13, Enabled ? Color.White : Color.FromArgb(150, 255, 255, 255), box);
         }
         else
         {

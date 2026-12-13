@@ -129,6 +129,16 @@ internal sealed partial class ControlPanel : Form
             Environment.ExitCode = FanBoostWorker.Run(args);
             return;
         }
+        if (args.Length > 1 && args[0] == "--speaker-setup")
+        {
+            Environment.ExitCode = SpeakerSetup.RunElevated(args[1]);
+            return;
+        }
+        if (args.Length > 2 && args[0] == "--speaker-config")
+        {
+            Console.Write(SpeakerTuning.Convert(System.IO.File.ReadAllText(args[1]), args[2], args.Length > 3 ? args[3] : null));
+            return;
+        }
         if (args.Length > 1 && args[0] == "--render-touch-bar")
         {
             Environment.ExitCode = TouchBarSnapshot.Run(args);
@@ -241,9 +251,13 @@ internal sealed partial class ControlPanel : Form
                 panel.Shown += delegate { panel.ShowFansAndPower(); };
             if (Array.IndexOf(args, "--tools") >= 0)
                 panel.Shown += delegate { panel.ShowTools(); };
-            if (Array.IndexOf(args, "--trackpad") >= 0 && !panel.preview)
+            if (Array.IndexOf(args, "--settings") >= 0)
+                panel.Shown += delegate { panel.ShowSettings(); };
+            if (Array.IndexOf(args, "--trackpad-settings") >= 0)
+                panel.Shown += delegate { panel.ShowTrackpadSettings(panel); };
+            if (Array.IndexOf(args, "--trackpad") >= 0)
                 panel.Shown += delegate { panel.ShowTrackpadSupport(); };
-            if (Array.IndexOf(args, "--audio") >= 0 && !panel.preview)
+            if (Array.IndexOf(args, "--audio") >= 0)
                 panel.Shown += delegate { panel.ShowAudioTools(); };
             if (Array.IndexOf(args, "--read-fans") >= 0)
                 panel.Shown += async delegate { await panel.RefreshCooling(true); };
@@ -1361,7 +1375,7 @@ internal sealed partial class ControlPanel : Form
         {
             const int M = 20, W = 520;
             Place(dialog, new Header("\uE90F", "Tools"), M, 16, W, 30);
-            var trackpad = Place(dialog, new FlatButton("\uEFA5", "Trackpad drivers"), M, 56, (W - 8) / 2, 44);
+            var trackpad = Place(dialog, new FlatButton("\uEFA5", "Trackpad driver"), M, 56, (W - 8) / 2, 44);
             var audio = Place(dialog, new FlatButton("\uE767", "Audio"), M + (W - 8) / 2 + 8, 56, (W - 8) / 2, 44);
             trackpad.Enabled = audio.Enabled = !preview;
             // The trackpad tool only handles the USB trackpad of the 13-inch 2018–2019 MacBook Pro (A1989).

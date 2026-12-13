@@ -85,6 +85,7 @@ Type: filesandordirs; Name: "{commonappdata}\openbootcamp"
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-restore"; RunOnceId: "RestoreTouchBar"; Flags: waituntilterminated
 ; If openbootcamp made another system the startup disk, put Windows' setting back before it goes.
+Filename: "{app}\{#AppExe}"; Parameters: "--speaker-setup off"; RunOnceId: "RemoveSpeakerTuning"; Flags: waituntilterminated runhidden
 Filename: "{app}\{#AppExe}"; Parameters: "--throttlestop remove --quiet"; RunOnceId: "RemoveThrottleStop"; Check: ThrottleStopAddon; Flags: waituntilterminated
 Filename: "{app}\{#AppExe}"; Parameters: "--startup-disk-windows --quiet"; RunOnceId: "RestoreStartupDisk"; Check: StartupDiskChanged; Flags: waituntilterminated
 

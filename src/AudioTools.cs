@@ -137,33 +137,72 @@ internal sealed partial class ControlPanel
 {
     private void ShowAudioTools()
     {
-        using (var dialog = new Form
+        using (Form dialog = Theme.NewWindow("openbootcamp — Audio", 480, 400))
         {
-            Text = "Audio", StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(475, 260),
-            AutoScaleMode = AutoScaleMode.Dpi, FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
-            Font = Font, BackColor = Background, ForeColor = ForeColor
-        })
-        {
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(13) };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            dialog.Controls.Add(layout);
-            var summary = LabelFor("Reading Windows audio endpoints…", 10, Color.WhiteSmoke);
-            var status = LabelFor("", 10, Muted);
-            AddRow(layout, summary, 120);
+            const int M = 20, W = 440, I = 34;
+            Place(dialog, new Header("\uE767", "Audio"), M, 16, W, 30);
+            int y = 60;
+            var summary = Place(dialog, new Caption("Reading Windows audio devices…", 10), M, y, W, 92);
+            y += 100;
+            var left = Place(dialog, new FlatButton("\uE995", "Test left"), M, y, 136, 36);
+            var right = Place(dialog, new FlatButton("\uE995", "Test right"), M + 146, y, 136, 36);
+            var settings = Place(dialog, new FlatButton("\uE713", "Sound settings"), M + 292, y, W - 292, 36);
+            y += 52;
 
-            var row = ButtonRow();
-            var left = Action("Test left");
-            var right = Action("Test right");
-            var settings = Action("Sound settings");
-            row.Controls.Add(left);
-            row.Controls.Add(right);
-            row.Controls.Add(settings);
-            AddRow(layout, row, 50);
-            AddRow(layout, status, 53);
+            Place(dialog, new Caption("Speaker tuning", 10, Theme.Muted), M, y, W, 22);
+            y += 28;
+            string model = MacModels.Identifier();
+            bool supported = SpeakerTuning.Supported(model);
+            var tuning = Place(dialog, new Check("Mac speaker tuning"), M, y, W, 28);
+            y += 28;
+            var tuningNote = Place(dialog, new Caption(supported
+                ? "The macOS speaker EQ for this Mac, from the KAIT2EN project, via Equalizer APO."
+                : "No speaker profile for this Mac yet.", 9, Theme.Muted), M + I, y, W - I, 40);
+            y += 48;
+            var status = Place(dialog, new Caption("", 9, Theme.Muted), M, y, W - 130, 40);
+            var done = Place(dialog, new FlatButton(null, "Done", true), M + W - 120, y, 120, 36);
+            done.Click += delegate { dialog.Close(); };
+            dialog.ClientSize = new Size(480, y + 56);
+
             left.Enabled = right.Enabled = false;
-            SpeakerReport report = null;
+            bool busy = false;
+            tuning.Enabled = supported && !preview;
+            tuning.Checked = supported && SpeakerSetup.Active;
+            tuning.CheckedChanged += async delegate
+            {
+                if (busy) return;
+                bool on = tuning.Checked;
+                busy = true; tuning.Enabled = false;
+                status.Text = on ? "Downloading and setting up speaker tuning…" : "Removing speaker tuning…";
+                try
+                {
+                    int code = await Task.Run(() =>
+                    {
+                        try { File.Delete(Path.Combine(Path.GetTempPath(), "openbootcamp-speakers-error.txt")); } catch (Exception) { }
+                        using (var p = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "--speaker-setup " + (on ? "on" : "off")) { UseShellExecute = true, Verb = "runas" }))
+                        {
+                            p.WaitForExit();
+                            return p.ExitCode;
+                        }
+                    });
+                    bool active = SpeakerSetup.Active;
+                    if (dialog.IsDisposed) return;
+                    status.Text = code == 0 && active == on ? (on ? "Speaker tuning is on." : "Speaker tuning is off.")
+                        : "Setup failed" + ElevatedError() + ".";
+                    tuning.Checked = active;
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    if (!dialog.IsDisposed) { status.Text = "Cancelled."; tuning.Checked = !on; }
+                }
+                finally
+                {
+                    busy = false;
+                    if (!dialog.IsDisposed) tuning.Enabled = true;
+                }
+            };
 
+            SpeakerReport report = null;
             dialog.Shown += async delegate
             {
                 try
@@ -177,30 +216,26 @@ internal sealed partial class ControlPanel
                 }
                 catch (Exception ex)
                 {
-                    if (!dialog.IsDisposed)
-                        summary.Text = ex.Message;
+                    if (!dialog.IsDisposed) summary.Text = ex.Message;
                 }
             };
             Func<int, Task> play = async channel =>
             {
                 left.Enabled = right.Enabled = false;
                 string side = channel == 0 ? "left" : "right";
-                status.Text = "Playing " + side + " channel…";
+                status.Text = "Playing the " + side + " channel…";
                 try
                 {
                     await Task.Run(() => AppleSpeakerTest.Play(report.Endpoint, channel));
-                    if (!dialog.IsDisposed)
-                        status.Text = "Windows completed the test. Listen for the " + side + " speaker.";
+                    if (!dialog.IsDisposed) status.Text = "Listen for the " + side + " speaker.";
                 }
                 catch (Exception ex)
                 {
-                    if (!dialog.IsDisposed)
-                        status.Text = ex.Message;
+                    if (!dialog.IsDisposed) status.Text = ex.Message;
                 }
                 finally
                 {
-                    if (!dialog.IsDisposed)
-                        left.Enabled = right.Enabled = report.Stereo;
+                    if (!dialog.IsDisposed) left.Enabled = right.Enabled = report.Stereo;
                 }
             };
             left.Click += async delegate { await play(0); };
@@ -210,7 +245,20 @@ internal sealed partial class ControlPanel
                 try { using (Process.Start(new ProcessStartInfo("ms-settings:sound") { UseShellExecute = true })) { } }
                 catch (System.ComponentModel.Win32Exception ex) { status.Text = ex.Message; }
             };
-            Theme.ShowLegacy(dialog, this);
+            Theme.ShowScaled(dialog, this);
         }
+    }
+
+    private static string ElevatedError()
+    {
+        try
+        {
+            string path = Path.Combine(Path.GetTempPath(), "openbootcamp-speakers-error.txt");
+            if (!File.Exists(path)) return "";
+            string text = File.ReadAllText(path).Trim();
+            File.Delete(path);
+            return text.Length == 0 ? "" : ": " + text.TrimEnd('.');
+        }
+        catch (Exception) { return ""; }
     }
 }

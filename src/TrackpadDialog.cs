@@ -8,30 +8,20 @@ internal sealed partial class ControlPanel
 {
     private void ShowTrackpadSupport()
     {
-        using (var dialog = new Form
+        using (Form dialog = Theme.NewWindow("openbootcamp — Trackpad driver", 480, 360))
         {
-            Text = "Trackpad", StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(486, 275),
-            AutoScaleMode = AutoScaleMode.Dpi, FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
-            Font = Font, BackColor = Background, ForeColor = ForeColor
-        })
-        {
-            var page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(12) };
-            page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            dialog.Controls.Add(page);
-            var details = LabelFor("Reading the trackpad driver…", 10, Color.WhiteSmoke);
-            AddRow(page, details, 112);
-            var status = LabelFor("", 10, Muted);
-            var row = ButtonRow();
-            var prepare = Action("Save candidate");
-            var backup = Action("Back up driver");
-            var settings = Action("Windows settings");
+            const int M = 20, W = 440;
+            Place(dialog, new Header("\uE962", "Trackpad driver"), M, 16, W, 30);
+            var details = Place(dialog, new Caption("Reading the trackpad driver…", 10), M, 60, W, 112);
+            Place(dialog, new Caption("Apple's driver is recommended: it works with openbootcamp's right click, force click and haptics. "
+                + "The candidate below is for experiments and can make the pointer feel worse.", 9, Theme.Muted), M, 176, W, 56);
+            var prepare = Place(dialog, new FlatButton("\uE896", "Save candidate"), M, 240, 140, 36);
+            var backup = Place(dialog, new FlatButton("\uE8C8", "Back up driver"), M + 150, 240, 140, 36);
+            var settings = Place(dialog, new FlatButton("\uE713", "Settings"), M + 300, 240, W - 300, 36);
+            var status = Place(dialog, new Caption("", 9, Theme.Muted), M, 292, W - 130, 44);
+            var done = Place(dialog, new FlatButton(null, "Done", true), M + W - 120, 296, 120, 36);
+            done.Click += delegate { dialog.Close(); };
             prepare.Enabled = backup.Enabled = settings.Enabled = false;
-            row.Controls.Add(prepare);
-            row.Controls.Add(backup);
-            row.Controls.Add(settings);
-            AddRow(page, row, 48);
-            AddRow(page, status, 61);
             TrackpadPackage current = null;
 
             dialog.Shown += async delegate
@@ -90,7 +80,7 @@ internal sealed partial class ControlPanel
                 try { using (Process.Start(new ProcessStartInfo("ms-settings:devices-touchpad") { UseShellExecute = true })) { } }
                 catch (System.ComponentModel.Win32Exception ex) { status.Text = ex.Message; }
             };
-            Theme.ShowLegacy(dialog, this);
+            Theme.ShowScaled(dialog, this);
         }
     }
 }

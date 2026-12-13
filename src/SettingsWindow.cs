@@ -101,9 +101,6 @@ internal sealed partial class ControlPanel
                 catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode != 1223) MessageBox.Show(dialog, ex.Message, "Boot Camp Control Panel"); }
             };
             y += 42;
-            var trackpad = Place(dialog, new FlatButton("\uE962", "Trackpad: right click, force click…"), M, y, 300, 32);
-            trackpad.Click += delegate { ShowTrackpadSettings(dialog); };
-            y += 44;
             var wifi = Place(dialog, new Check("Fix Wi-Fi automatically when the driver stops responding"), M, y, W, 28);
             wifi.Checked = wifiRecoveryState == true;
             wifi.Enabled = false;   // until the service answers
@@ -149,6 +146,13 @@ internal sealed partial class ControlPanel
                 });
             };
             y += 46;
+
+            Place(dialog, new Caption("Trackpad", 10, Theme.Muted), M, y, W, 22);
+            y += 28;
+            var trackpad = Place(dialog, new FlatButton("\uE962", "Right click, force click…"), M, y, 230, 36);
+            Place(dialog, new Caption("Two-finger right click and macOS-style force click.", 9, Theme.Muted), M + 240, y - 4, W - 240, 44);
+            trackpad.Click += delegate { ShowTrackpadSettings(dialog); };
+            y += 56;
 
             Place(dialog, new Caption("Diagnostics", 10, Theme.Muted), M, y, W, 22);
             y += 28;
