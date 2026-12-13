@@ -289,6 +289,7 @@ internal sealed partial class ControlPanel : Form
             StartAppGuard();
             AppRecovery.Start(this);
             KeyboardBacklight.Start();
+            TrackpadGestures.Start();
         }
         Shown += async delegate
         {
