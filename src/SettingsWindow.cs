@@ -105,9 +105,33 @@ internal sealed partial class ControlPanel
             wifi.Checked = wifiRecoveryState == true;
             wifi.Enabled = false;   // until the service answers
             bool loading = true;
-            // The service handles one request at a time, so a busy moment (fan readings) can make one
-            // query time out: try a few times before giving up.
-            System.Threading.Tasks.Task.Run(() =>
+            // Ask once the window exists: the service can answer before the window has a handle, and
+            // BeginInvoke on a window without one throws (that left the option greyed out for good).
+            // The service handles one request at a time, so a busy moment can make one query time out:
+            // try a few times before giving up.
+            y += 32;
+            var fixNow = Place(dialog, new FlatButton("\uE701", "Fix Wi-Fi now"), M + 34, y, 170, 32);
+            var fixNote = Place(dialog, new Caption("Restarts the Wi-Fi adapter if it stopped working.", 9, Theme.Muted), M + 214, y - 2, W - 214, 40);
+            fixNow.Enabled = !preview;
+            fixNow.Click += delegate
+            {
+                fixNow.Enabled = false;
+                fixNote.Text = "Restarting Wi-Fi… this can take a minute.";
+                System.Threading.Tasks.Task.Run(() => PowerClient.FixWifi()).ContinueWith(t =>
+                {
+                    try
+                    {
+                        dialog.BeginInvoke((Action)delegate
+                        {
+                            string error = t.IsFaulted ? t.Exception.InnerException.Message : t.Result;
+                            fixNote.Text = error ?? "Restarting Wi-Fi. You'll get a notification when it's done.";
+                            fixNow.Enabled = true;
+                        });
+                    }
+                    catch (InvalidOperationException) { }
+                });
+            };
+            dialog.Shown += delegate { System.Threading.Tasks.Task.Run(() =>
             {
                 for (int attempt = 0; ; attempt++)
                 {
@@ -130,7 +154,7 @@ internal sealed partial class ControlPanel
                     });
                 }
                 catch (InvalidOperationException) { }
-            });
+            }); };
             wifi.CheckedChanged += delegate
             {
                 if (loading) return;
@@ -174,6 +198,7 @@ internal sealed partial class ControlPanel
 
             var close = Place(dialog, new FlatButton(null, "Done", true), M + W - 120, y, 120, 36);
             close.Click += delegate { dialog.Close(); };
+            dialog.ClientSize = new System.Drawing.Size(dialog.ClientSize.Width, y + 56);
             Theme.ShowScaled(dialog, this);
         }
     }

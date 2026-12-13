@@ -333,6 +333,11 @@ internal sealed class PowerLimitsService : IDisposable
         {
             try
             {
+                if (p.Length == 2 && p[1] == "fix")
+                {
+                    WifiRecovery w = WifiRecovery.Current;
+                    return w != null && w.FixNow() ? "wifi fixing" : "error No Wi-Fi adapter was found, or Wi-Fi is already being restarted.";
+                }
                 if (p.Length == 2) WifiRecovery.Enabled = p[1] == "on";
                 return "wifi " + (WifiRecovery.Enabled ? "on" : "off");
             }
@@ -579,6 +584,18 @@ internal static class PowerClient
         }
         catch (Exception) { }
         return null;
+    }
+
+    // Asks the service to restart the Wi-Fi adapter now. Null when it started; otherwise why not.
+    internal static string FixWifi()
+    {
+        try
+        {
+            string reply = Raw("wifi fix");
+            if (reply == "wifi fixing") return null;
+            return reply != null && reply.StartsWith("error ") ? reply.Substring(6) : "The openbootcamp service didn't answer.";
+        }
+        catch (Exception ex) { return ex.Message; }
     }
 
     internal static bool? WifiRecovery(bool? set)

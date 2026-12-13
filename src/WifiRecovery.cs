@@ -38,11 +38,28 @@ internal sealed class WifiRecovery : IDisposable
         }
     }
 
+    // The service's running instance, for "Fix Wi-Fi now".
+    internal static volatile WifiRecovery Current;
+
     internal static WifiRecovery Start()
     {
         var r = new WifiRecovery();
+        Current = r;
         r.Begin();
         return r;
+    }
+
+    // Manual fallback from the app: restart the adapter now, even with automatic recovery off or
+    // right after another restart. Runs in the background; the result reaches the app like an
+    // automatic recovery. False: no Wi-Fi adapter, or a restart is already running.
+    internal bool FixNow()
+    {
+        if (pnpId == null) CheckDevice();
+        if (pnpId == null || stopping) return false;
+        if (!Monitor.TryEnter(gate)) return false;
+        Monitor.Exit(gate);
+        ThreadPool.QueueUserWorkItem(_ => { try { Recover("requested from the app", true); } catch (Exception ex) { TouchBarLog.Write("Wi-Fi fix: " + ex.Message); } });
+        return true;
     }
 
     private void Begin()
@@ -128,9 +145,11 @@ internal sealed class WifiRecovery : IDisposable
         CheckMissedFailure();
     }
 
-    private void Recover(string reason)
+    private void Recover(string reason) { Recover(reason, false); }
+
+    private void Recover(string reason, bool manual)
     {
-        if (!Enabled) { TouchBarLog.Write("Wi-Fi failure (recovery off): " + reason); return; }
+        if (!Enabled && !manual) { TouchBarLog.Write("Wi-Fi failure (recovery off): " + reason); return; }
         if (stopping) return;
         if (!Monitor.TryEnter(gate))
         {
@@ -144,13 +163,13 @@ internal sealed class WifiRecovery : IDisposable
             // at once. But the adapter can really fail again that soon: look once more when the quiet
             // period ends (a new failure then gets its own restart).
             TimeSpan quiet = Quiet - (now - last);
-            if (quiet > TimeSpan.Zero)
+            if (quiet > TimeSpan.Zero && !manual)
             {
                 Recheck(quiet, "failed again shortly after a restart: " + reason);
                 return;
             }
             if (now - windowStart > TimeSpan.FromHours(1)) { windowStart = now; recentCount = 0; }
-            if (recentCount >= MaxPerHour)
+            if (recentCount >= MaxPerHour && !manual)
             {
                 // Don't loop, but don't give up for good either: look again when the hour is over.
                 TouchBarLog.Write("Wi-Fi recovery paused: " + MaxPerHour + " restarts in the last hour.");
