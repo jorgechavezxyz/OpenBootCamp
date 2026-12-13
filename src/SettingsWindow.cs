@@ -61,7 +61,7 @@ internal sealed partial class ControlPanel
 {
     private void ShowSettings()
     {
-        using (Form dialog = Theme.NewWindow("openbootcamp — Settings", 480, 644))
+        using (Form dialog = Theme.NewWindow("openbootcamp — Settings", 480, 610))
         {
             const int M = 20, W = 440;
             Place(dialog, new Header("", "Settings"), M, 16, W, 30);
@@ -101,15 +101,6 @@ internal sealed partial class ControlPanel
                 catch (System.ComponentModel.Win32Exception ex) { if (ex.NativeErrorCode != 1223) MessageBox.Show(dialog, ex.Message, "Boot Camp Control Panel"); }
             };
             y += 42;
-            var keyboardAuto = Place(dialog, new Check("Adjust keyboard brightness to the room's light"), M, y, W, 28);
-            keyboardAuto.Checked = KeyboardBacklight.Automatic;
-            keyboardAuto.Enabled = !preview;
-            keyboardAuto.CheckedChanged += delegate
-            {
-                bool on = keyboardAuto.Checked;
-                System.Threading.Tasks.Task.Run(() => { try { KeyboardBacklight.Automatic = on; } catch (Exception ex) { TouchBarLog.Write("Keyboard brightness: " + ex.Message); } });
-            };
-            y += 34;
             var wifi = Place(dialog, new Check("Fix Wi-Fi automatically when the driver stops responding"), M, y, W, 28);
             wifi.Checked = wifiRecoveryState == true;
             wifi.Enabled = false;   // until the service answers

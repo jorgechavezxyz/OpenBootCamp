@@ -288,7 +288,7 @@ internal sealed partial class ControlPanel : Form
             ListenForShow();
             StartAppGuard();
             AppRecovery.Start(this);
-            KeyboardBacklight.Restore();
+            KeyboardBacklight.Start();
         }
         Shown += async delegate
         {
@@ -434,6 +434,26 @@ internal sealed partial class ControlPanel : Form
         touchSlider.ValueChanged += delegate { touchValue.Text = "Backlight: " + TouchBarLevels[touchSlider.Value]; };
         // Applied live while dragging (only when the level changes), not just on release.
         touchSlider.ValueChanged += async delegate { await ApplyTouchBarBrightness(); };
+        cy += 32;
+        // Keyboard backlight (Apple's keyboard driver) and whether the room's light adjusts it.
+        keyboardValue = Place(touch, new Caption("Keyboard: —", 9f, Theme.Muted), P, cy, 112, 26);
+        keyboardSlider = Place(touch, new Slider { Minimum = 0, Maximum = 20, Step = 1, Value = 10, AccessibleName = "Keyboard brightness" }, P + 108, cy, IW - 108, 26);
+        keyboardSlider.ValueChanged += delegate
+        {
+            keyboardValue.Text = "Keyboard: " + (keyboardSlider.Value * 5) + " %";
+            if (loadingKeyboard || preview) return;
+            float level = keyboardSlider.Value / 20f;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { KeyboardBacklight.Set(level); });
+        };
+        cy += 30;
+        keyboardAuto = Place(touch, new Check("Adjust keyboard brightness to the room's light"), P, cy, IW, 26);
+        keyboardAuto.CheckedChanged += delegate
+        {
+            if (loadingKeyboard || preview) return;
+            bool on = keyboardAuto.Checked;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { try { KeyboardBacklight.Automatic = on; } catch (Exception ex) { TouchBarLog.Write("Keyboard brightness: " + ex.Message); } });
+            status.Text = on ? "Keyboard brightness follows the room's light." : "Keyboard brightness stays where you set it.";
+        };
         cy += 32;
         var customize = Place(touch, SmallButton("", "Customize"), P, cy, (IW - 6) / 2, 32);
         customize.Click += delegate { ShowTouchBarCustomizer(); };
@@ -981,8 +1001,28 @@ internal sealed partial class ControlPanel : Form
 
     // ───────────────────────────── Touch Bar brightness ─────────────────────────────
 
+    private Caption keyboardValue;
+    private Slider keyboardSlider;
+    private Check keyboardAuto;
+    private bool loadingKeyboard;
+
+    // Shows the keyboard level and the automatic setting; greys them out without Apple's keyboard driver.
+    private async Task ReadKeyboardBrightness()
+    {
+        if (keyboardSlider == null || keyboardSlider.IsDisposed) return;
+        bool available = !preview && await Task.Run(() => { try { return KeyboardBacklight.Available; } catch (Exception) { return false; } });
+        if (keyboardSlider.IsDisposed) return;
+        loadingKeyboard = true;
+        keyboardSlider.Value = (int)Math.Round(KeyboardBacklight.Level * 20);
+        keyboardAuto.Checked = KeyboardBacklight.Automatic;
+        keyboardValue.Text = available || preview ? "Keyboard: " + (keyboardSlider.Value * 5) + " %" : "Keyboard: —";
+        keyboardSlider.Enabled = keyboardAuto.Enabled = available || preview;
+        loadingKeyboard = false;
+    }
+
     private async Task ReadTouchBarBrightness()
     {
+        await ReadKeyboardBrightness();
         try
         {
             TouchBarBacklightMode mode = await Task.Run(delegate
@@ -1167,6 +1207,7 @@ internal sealed partial class ControlPanel : Form
     private void OpenFromTray()
     {
         Show();
+        var keyboard = ReadKeyboardBrightness();   // the Touch Bar may have changed it meanwhile
         WindowState = FormWindowState.Normal;
         // Open just above the notification area, like a tray flyout.
         Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -1255,7 +1296,7 @@ internal sealed partial class ControlPanel : Form
         if (message.Msg == PowerBroadcast && message.WParam.ToInt64() == ResumeAutomatic)
         {
             ResumeTouchBar();
-            KeyboardBacklight.Restore();
+            KeyboardBacklight.Start();
             BeginInvoke((Action)(async () =>
             {
                 try { await AfterResume(); }
