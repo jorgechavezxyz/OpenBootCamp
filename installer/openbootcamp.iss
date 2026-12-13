@@ -2,7 +2,7 @@
 ; Output: outputs\dist\openbootcamp-setup-<version>.exe
 
 #define AppName "openbootcamp"
-#define AppVersion "0.5.1"
+#define AppVersion "0.5.2"
 #define AppExe "openbootcamp.exe"
 #define Root ".."
 #define Out "..\.."

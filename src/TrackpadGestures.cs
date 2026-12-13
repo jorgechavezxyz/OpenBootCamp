@@ -107,6 +107,10 @@ internal static class TrackpadGestures
             { TouchBarLog.Write("Trackpad gestures: no touchpad input (" + Marshal.GetLastWin32Error() + ")"); return; }
             hookProc = MouseHook;
             hook = SetWindowsHookEx(14, hookProc, GetModuleHandle(null), 0);
+            // Every minute: put the mouse hook back (Windows silently drops a low-level hook that
+            // was too slow under heavy load, which would end two-finger right click) and look for
+            // a verified trackpad again if none was found (it can appear after sign-in or wake).
+            SetTimer(window, new UIntPtr(1), 60000, IntPtr.Zero);
             MSG msg;
             while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref msg); DispatchMessage(ref msg); }
         }
@@ -116,6 +120,7 @@ internal static class TrackpadGestures
     private static IntPtr WindowProc(IntPtr h, uint msg, IntPtr w, IntPtr l)
     {
         if (msg == 0xFF) { try { OnRawInput(l); } catch (Exception) { } }
+        else if (msg == 0x113) { try { Maintain(); } catch (Exception ex) { TouchBarLog.Write("Trackpad gestures: " + ex.Message); } }
         return DefWindowProc(h, msg, w, l);
     }
 
@@ -131,6 +136,16 @@ internal static class TrackpadGestures
         // A busy system delivers several reports at once: handle each, so no press or release is missed.
         for (int i = 0; i < count; i++)
             if (buffer[off + 8 + each * i] == 5) OnReport(off + 8 + each * i);
+    }
+
+    private static void Maintain()
+    {
+        if (!converting)   // never swap hooks in the middle of a converted right click
+        {
+            IntPtr fresh = SetWindowsHookEx(14, hookProc, GetModuleHandle(null), 0);
+            if (fresh != IntPtr.Zero) { IntPtr old = hook; hook = fresh; if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
+        }
+        if (!forceVerified) forceVerified = ForceTouchSupported;
     }
 
     // Any other Precision Touchpad: read just the contact count through its HID descriptor, which
@@ -340,6 +355,8 @@ internal static class TrackpadGestures
     [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
     [StructLayout(LayoutKind.Explicit, Size = 40)] private struct KEYINPUTS { [FieldOffset(0)] public uint type; [FieldOffset(8)] public KEYBDINPUT ki; }
     [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] d, uint n, uint size);
+    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr h);
+    [DllImport("user32.dll")] private static extern UIntPtr SetTimer(IntPtr h, UIntPtr id, uint ms, IntPtr proc);
     [DllImport("user32.dll")] private static extern uint GetRawInputDeviceList(byte[] list, ref uint count, uint size);
     [DllImport("user32.dll")] private static extern uint GetRawInputDeviceInfo(IntPtr device, uint command, byte[] data, ref uint size);
     [DllImport("hid.dll")] private static extern int HidP_GetUsageValue(int type, ushort page, ushort collection, ushort usage, out uint value, byte[] preparsed, byte[] report, uint length);

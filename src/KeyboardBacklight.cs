@@ -26,7 +26,10 @@ internal static class KeyboardBacklight
     private const int FadeChange = 400, FadeIdle = 1500;   // the keyboard's fade time units (ms)
 
     private static readonly object gate = new object();
-    private static int min = -1, max = -1, lastWritten = -1;
+    private static int min = -1, max = -1, lastWritten = -1, lastWriteTick;
+    // Rewrite the level this often even when nothing changed: the keyboard can reset itself (sleep,
+    // USB reset, Apple's driver restarting) without telling us, and a same-level write is invisible.
+    private const int RefreshMs = 30000;
     private static double logLux = double.NaN;    // smoothed, log10
     private static double ambient = 1;            // 0..1 scale from the room's light
     private static Thread worker;
@@ -148,11 +151,13 @@ internal static class KeyboardBacklight
             if (Automatic) level *= ambient;
             if (idle || lidClosed) level = 0;
             int value = level < 0.02 ? 0 : min + (int)Math.Round(level * (max - min));
-            if (value == lastWritten) return;
+            bool stale = Environment.TickCount - lastWriteTick > RefreshMs;
+            if (value == lastWritten && !stale) return;
             // Ignore tiny light changes (a few percent): only a real change in the room moves it.
-            if (!force && lastWritten > 0 && value > 0 && Math.Abs(value - lastWritten) < (max - min) * 0.04) return;
+            if (!force && !stale && lastWritten > 0 && value > 0 && Math.Abs(value - lastWritten) < (max - min) * 0.04) return;
+            if (stale && lastWritten > 0 && value > 0 && Math.Abs(value - lastWritten) < (max - min) * 0.04) value = lastWritten;   // refresh: same level
             byte[] input = { 1, (byte)value, (byte)(value >> 8), (byte)fade, (byte)(fade >> 8) };
-            if (Io(SetLevel, input, null)) lastWritten = value;
+            if (Io(SetLevel, input, null)) { lastWritten = value; lastWriteTick = Environment.TickCount; }
             else { lastWritten = -1; max = -1; }   // keyboard gone (sleep, driver restart): look again
         }
     }

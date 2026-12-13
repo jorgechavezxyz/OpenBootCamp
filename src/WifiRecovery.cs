@@ -176,7 +176,7 @@ internal sealed class WifiRecovery : IDisposable
                 Recheck(windowStart.AddHours(1) - now, "still failing after a pause: " + reason);
                 return;
             }
-            recentCount++;
+            if (!manual) recentCount++;   // manual fixes never pause automatic recovery
             DateTime started = DateTime.UtcNow;
             TouchBarLog.Write("Wi-Fi failure, restarting the adapter (" + recentCount + " this hour): " + reason);
             Publish("busy", "Restarting the Wi-Fi adapter. This can take a minute or two.");

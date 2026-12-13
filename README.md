@@ -88,7 +88,7 @@ The research behind all of this (device protocols, driver binding, SMC keys, tra
 
 ## Install
 
-Download `openbootcamp-setup-0.5.1.exe` from the [v0.5.1 pre-release](../../releases/tag/v0.5.1), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
+Download `openbootcamp-setup-0.5.2.exe` from the [v0.5.2 pre-release](../../releases/tag/v0.5.2), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
 
 - installs any **Apple drivers** your Mac is missing, straight from Apple, verified against Apple's catalog checksums;
 - installs the **fan control driver** (one checkbox, on by default): the Macs Fan Control release is downloaded, verified by SHA-256, and removed again, keeping only its signed SMC driver;
