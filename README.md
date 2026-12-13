@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A free, open-source companion for Intel Macs running Windows.</b><br>
-  Fans, CPU power, Touch Bar, battery, drivers and Wi-Fi: the things Apple's Boot Camp control panel never did.
+  Fans, TDP Control, Touch Bar Customizations, battery charge limits: the things Apple's Boot Camp control panel never did.
 </p>
 
 <p align="center">
