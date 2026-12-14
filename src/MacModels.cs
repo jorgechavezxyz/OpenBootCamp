@@ -166,7 +166,48 @@ internal static class MacModels
         Add("MacBook8,1", "MacBook (Retina, 12-inch, 2015)", 0, false, false, true, CpuClass.Y5, false);
         Add("MacBook9,1", "MacBook (Retina, 12-inch, 2016)", 0, false, false, true, CpuClass.Y5, false);
         Add("MacBook10,1", "MacBook (Retina, 12-inch, 2017)", 0, false, false, true, CpuClass.Y5, false);
+        // 2011 Intel Macs: preliminary (rated TDP class only; Boot Camp officially stops at Windows 8.1
+        // on most of them, but Windows 10/11 runs). Fan counts are expectations: the SMC's FNum wins.
+        Add("MacBookPro8,1", "MacBook Pro (13-inch, Early/Late 2011)", 1, false, false, true, CpuClass.M35, false);
+        Add("MacBookPro8,2", "MacBook Pro (15-inch, Early/Late 2011)", 2, false, false, true, CpuClass.H45, false);
+        Add("MacBookPro8,3", "MacBook Pro (17-inch, Early/Late 2011)", 2, false, false, true, CpuClass.H45, false);
+        Add("MacBookAir4,1", "MacBook Air (11-inch, Mid 2011)", 1, false, false, true, CpuClass.U17, false);
+        Add("MacBookAir4,2", "MacBook Air (13-inch, Mid 2011)", 1, false, false, true, CpuClass.U17, false);
+        Add("iMac12,1", "iMac (21.5-inch, Mid 2011)", 3, false, false, false, CpuClass.S65, false);
+        Add("iMac12,2", "iMac (27-inch, Mid 2011)", 3, false, false, false, CpuClass.S65, false);
+        Add("Macmini5,1", "Mac mini (Mid 2011)", 1, false, false, false, CpuClass.M35, false);
+        Add("Macmini5,2", "Mac mini (Mid 2011, faster CPU)", 1, false, false, false, CpuClass.M35, false);
+        Add("Macmini5,3", "Mac mini Server (Mid 2011)", 1, false, false, false, CpuClass.H45, false);
+        Add("MacPro5,1", "Mac Pro (Mid 2010 / Mid 2012)", 4, false, false, false, CpuClass.E130, false);
     }
+
+    // For a model missing from the table (a newer identifier, a typo in this list, a Hackintosh-style
+    // board): read what the hardware itself shows, so its features are offered instead of hidden.
+    // T2 Macs have Apple's iBridge USB device (05AC:8233); Touch Bar Macs on T2 expose the Touch
+    // Bar/keyboard composite (05AC:8302); a battery means a laptop.
+    private static bool DeviceKnown(string usbId)
+    {
+        try { using (var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB\" + usbId)) return k != null; }
+        catch (Exception) { return false; }
+    }
+
+    private static MacModel Detect(string id)
+    {
+        bool t2 = DeviceKnown("VID_05AC&PID_8233");
+        bool touchBar = t2 && DeviceKnown("VID_05AC&PID_8302");
+        bool laptop = id.StartsWith("MacBook", StringComparison.OrdinalIgnoreCase);
+        try { laptop |= System.Windows.Forms.SystemInformation.PowerStatus.BatteryChargeStatus != System.Windows.Forms.BatteryChargeStatus.NoSystemBattery; }
+        catch (Exception) { }
+        return new MacModel
+        {
+            Id = id, Name = id + (t2 ? " (T2, preliminary support)" : " (preliminary support)"),
+            Fans = -1, T2 = t2, TouchBar = touchBar, Laptop = laptop, Cpu = null,
+            PrecisionTrackpad = t2 && laptop   // Apple's T2 Boot Camp trackpad driver is a precision touchpad
+        };
+    }
+
+    // Whether this model is in the table (fully described) or was detected from the hardware.
+    internal static bool Known { get { return All.ContainsKey(Current.Id ?? ""); } }
 
     // This Mac's identifier (e.g. MacBookPro15,2), from the firmware tables.
     internal static string Identifier()
@@ -196,8 +237,7 @@ internal static class MacModels
             string id = Identifier();
             MacModel known;
             if (All.TryGetValue(id, out known)) return current = known;
-            bool laptop = id.StartsWith("MacBook", StringComparison.OrdinalIgnoreCase);
-            return current = new MacModel { Id = id, Name = id, Fans = -1, Laptop = laptop, Cpu = null, PrecisionTrackpad = false };
+            return current = Detect(id);
         }
     }
 

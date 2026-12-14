@@ -341,7 +341,10 @@ internal sealed partial class ControlPanel : Form
     }
 
     private Header touchHeader;
-    private FlatButton touchSetup;
+    private FlatButton touchSetup, touchCustomize, fanCurvesButton;
+    private int fanRowLeft, fanRowRight, fanCurvesHalf;
+    private bool fanRowMeasured, touchRowMeasured;
+    private int touchRowLeft, touchRowRight, touchHalfWidth;
     private bool quitting;
 
     private static Header SmallHeader(string glyph, string title)
@@ -431,11 +434,18 @@ internal sealed partial class ControlPanel : Form
         }
         fanTiles[0].Selected = true;
         cy += 50 + 8;
-        fanStatus = Place(fans, new Caption("", 8.5f, Theme.Muted), P, cy, IW, 20);
-        cy += 24;
+        // Fan messages (setup progress, errors) show in the window's status line instead of a row of
+        // their own; routine "reading fans" notes are not shown at all.
+        fanStatus = new Caption("", 8.5f, Theme.Muted) { Visible = false };
+        fans.Controls.Add(fanStatus);
+        fanStatus.TextChanged += delegate
+        {
+            string t = fanStatus.Text;
+            if (status != null && !String.IsNullOrEmpty(t) && !t.StartsWith("Last reading") && t != "Reading fans.") status.Text = t;
+        };
         coolingButton = Place(fans, SmallButton("", "Set up"), P, cy, (IW - 6) / 2, 30);
         coolingButton.Click += async delegate { await CoolingButtonClicked(); };
-        var curves = Place(fans, SmallButton("", "Fan curves"), P + (IW + 6) / 2, cy, (IW - 6) / 2, 30);
+        var curves = fanCurvesButton = Place(fans, SmallButton("", "Fan curves"), P + (IW + 6) / 2, cy, (IW - 6) / 2, 30);
         curves.Click += delegate { ShowFansAndPower(); };
         cy += 30;
         y = EndCard(fans, cy);
@@ -462,8 +472,10 @@ internal sealed partial class ControlPanel : Form
             float level = keyboardSlider.Value / 20f;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate { KeyboardBacklight.Set(level); });
         };
-        cy += 30;
-        keyboardAuto = Place(touch, new Check("Adjust keyboard brightness to the room's light"), P, cy, IW, 26);
+        cy += 32;
+        // Set once in Settings (Keyboard): not placed on the card. The loading code and the handler
+        // below still use it, so Settings toggles this one.
+        keyboardAuto = new Check("Adjust keyboard brightness to the room's light");
         keyboardAuto.CheckedChanged += delegate
         {
             if (loadingKeyboard || preview) return;
@@ -471,8 +483,7 @@ internal sealed partial class ControlPanel : Form
             System.Threading.ThreadPool.QueueUserWorkItem(delegate { try { KeyboardBacklight.Automatic = on; } catch (Exception ex) { TouchBarLog.Write("Keyboard brightness: " + ex.Message); } });
             status.Text = on ? "Keyboard brightness follows the room's light." : "Keyboard brightness stays where you set it.";
         };
-        cy += 32;
-        var customize = Place(touch, SmallButton("", "Customize"), P, cy, (IW - 6) / 2, 32);
+        var customize = touchCustomize = Place(touch, SmallButton("", "Customize"), P, cy, (IW - 6) / 2, 32);
         customize.Click += delegate { ShowTouchBarCustomizer(); };
         touchSetup = Place(touch, SmallButton("", "Set up"), P + (IW + 6) / 2, cy, (IW - 6) / 2, 32);
         touchSetup.Enabled = !preview;
@@ -552,36 +563,7 @@ internal sealed partial class ControlPanel : Form
 
         y += 34 + 10;
 
-        // Check for updates: installs only when pressed. A quiet check at startup just notifies.
-        var updates = Place(body, SmallButton("\uE895", "Check for updates"), M, y, W, 34);
-        updates.Enabled = !preview;
-        updates.Click += async delegate
-        {
-            if (updates.Text != "Check for updates") return;   // a check is already running
-            updates.Text = "Checking for updates\u2026";
-            updates.Invalidate();
-            UpdateCheck.Result r;
-            try { r = await System.Threading.Tasks.Task.Run(() => UpdateCheck.Run()); }
-            finally { if (!updates.IsDisposed) { updates.Text = "Check for updates"; updates.Invalidate(); } }
-            if (IsDisposed) return;
-            string current = UpdateCheck.Current.ToString(3);
-            if (r.Error != null)
-                MessageBox.Show(this, r.Error, "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            else if (!r.Newer)
-                MessageBox.Show(this, "You have the latest version (" + current + ").", "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            else if (r.SetupUrl == null)
-            {
-                // No installer with a checksum to verify: offer the release page instead.
-                if (MessageBox.Show(this, "openbootcamp " + r.Latest.ToString(3) + " is available. You have " + current + ".\n\nOpen the download page?",
-                    "Check for updates", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-                    OpenAsUser(r.Page);
-            }
-            else if (MessageBox.Show(this, "openbootcamp " + r.Latest.ToString(3) + " is available. You have " + current + ".\n\n"
-                + "Download and install it now? openbootcamp will close while the installer runs.",
-                "Check for updates", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-                await InstallUpdate(updates, r);
-        };
-        y += 34 + 10;
+        // Check for updates lives in About (and the startup check still notifies on its own).
 
         status = Place(body, new Caption("", 8.5f, Theme.Muted), M + 4, y - 2, W - 8, 30);
         status.TextAlign = ContentAlignment.TopLeft;
@@ -662,6 +644,12 @@ internal sealed partial class ControlPanel : Form
                 : TouchBarDisplay.IsKernelDriver(path) ? "DFRDisplayKm · active" : "WinUSB · active");
             touchSetup.Text = "Restore Apple";
         }
+        // Set up is the next step, so it sits on the card; restoring Apple's driver is rare and
+        // undoes the customizing, so it lives in Tools and Customize gets the whole row.
+        bool setUp = path != null;
+        if (!touchRowMeasured) { touchRowLeft = touchCustomize.Left; touchRowRight = touchSetup.Right; touchHalfWidth = touchCustomize.Width; touchRowMeasured = true; }
+        touchSetup.Visible = !setUp;
+        touchCustomize.Width = setUp ? touchRowRight - touchRowLeft : touchHalfWidth;
         touchSetup.Invalidate();
     }
 
@@ -791,15 +779,25 @@ internal sealed partial class ControlPanel : Form
             fanTiles[i].Selected = i == fanMode;
         coolingButton.Text = CoolingActionText();
         coolingButton.Enabled = coolingSupported && !preview && !readingFans;
+        // Once cooling works (readings refresh on their own), the button is only clutter; it stays
+        // when readings are set to manual in Settings.
+        bool showCooling = !coolingReady || coolingNeedsAdmin || !autoRefreshCooling;
+        if (coolingButton.Visible != showCooling)
+        {
+            // From the buttons' own (already DPI-scaled) bounds: the row runs from the cooling
+            // button's left edge to the curves button's right edge.
+            if (!fanRowMeasured) { fanRowLeft = coolingButton.Left; fanRowRight = fanCurvesButton.Right; fanCurvesHalf = fanCurvesButton.Left; fanRowMeasured = true; }
+            coolingButton.Visible = showCooling;
+            int left = showCooling ? fanCurvesHalf : fanRowLeft;
+            fanCurvesButton.SetBounds(left, fanCurvesButton.Top, fanRowRight - left, fanCurvesButton.Height);
+        }
         if (lastCoolingReading != null)
         {
             double[] s = lastCoolingReading.Speeds;
             fanHeader.SetDetail(String.Join("  ·  ", Array.ConvertAll(s, v => v.ToString("N0"))) + " RPM");
-            string average = (s.Length == 0 ? 0 : System.Linq.Enumerable.Average(s)).ToString("N0") + " RPM";
-            string fans = s.Length == 1 ? "Fan: " : "Fans: ";
+            // The fan speed is on the Fans card: the Power card shows only the CPU temperature.
             powerHeader.SetDetail(lastCoolingReading.Temperature.HasValue
-                ? "CPU: " + Units.Format(lastCoolingReading.Temperature.Value) + "     " + fans + average
-                : fans + average);
+                ? "CPU: " + Units.Format(lastCoolingReading.Temperature.Value) : "");
         }
         else
         {
@@ -1143,29 +1141,61 @@ internal sealed partial class ControlPanel : Form
     }
 
     // Downloads and checks the installer, then runs it and closes openbootcamp so it can be replaced.
-    private async System.Threading.Tasks.Task InstallUpdate(FlatButton button, UpdateCheck.Result r)
+    private bool checkingUpdates;
+
+    // From About: checks, and installs only after the user agrees. Progress shows in the status line.
+    private async System.Threading.Tasks.Task CheckForUpdates()
+    {
+        if (checkingUpdates || preview) return;
+        checkingUpdates = true;
+        try
+        {
+            status.Text = "Checking for updates\u2026";
+            UpdateCheck.Result r = await System.Threading.Tasks.Task.Run(() => UpdateCheck.Run());
+            if (IsDisposed) return;
+            status.Text = "";
+            string current = UpdateCheck.Current.ToString(3);
+            if (r.Error != null)
+                MessageBox.Show(this, r.Error, "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else if (!r.Newer)
+                MessageBox.Show(this, "You have the latest version (" + current + ").", "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else if (r.SetupUrl == null)
+            {
+                // No installer with a checksum to verify: offer the release page instead.
+                if (MessageBox.Show(this, "openbootcamp " + r.Latest.ToString(3) + " is available. You have " + current + ".\n\nOpen the download page?",
+                    "Check for updates", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    OpenAsUser(r.Page);
+            }
+            else if (MessageBox.Show(this, "openbootcamp " + r.Latest.ToString(3) + " is available. You have " + current + ".\n\n"
+                + "Download and install it now? openbootcamp will close while the installer runs.",
+                "Check for updates", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                await InstallUpdate(r);
+        }
+        finally { checkingUpdates = false; }
+    }
+
+    private async System.Threading.Tasks.Task InstallUpdate(UpdateCheck.Result r)
     {
         string file;
-        button.Text = "Downloading update\u2026";
-        button.Invalidate();
+        status.Text = "Downloading update\u2026";
         try
         {
             file = await System.Threading.Tasks.Task.Run(() => UpdateCheck.Download(r, pct =>
             {
-                if (pct < 0 || button.IsDisposed) return;
-                try { button.BeginInvoke((Action)delegate { button.Text = "Downloading update\u2026 " + pct + "%"; button.Invalidate(); }); }
+                if (pct < 0 || status.IsDisposed) return;
+                try { status.BeginInvoke((Action)delegate { status.Text = "Downloading update\u2026 " + pct + "%"; }); }
                 catch (InvalidOperationException) { }
             }));
         }
         catch (Exception ex)
         {
-            if (!button.IsDisposed) { button.Text = "Check for updates"; button.Invalidate(); }
+            if (!status.IsDisposed) status.Text = "";
             if (MessageBox.Show(this, "The update couldn't be downloaded: " + ex.Message + "\n\nOpen the download page instead?",
                 "Check for updates", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                 OpenAsUser(r.Page);
             return;
         }
-        if (!button.IsDisposed) { button.Text = "Check for updates"; button.Invalidate(); }
+        if (!status.IsDisposed) status.Text = "Starting the installer…";
         try { using (Process.Start(new ProcessStartInfo(file) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(file) })) { } }
         catch (Exception ex)
         {
@@ -1178,17 +1208,22 @@ internal sealed partial class ControlPanel : Form
     // Through Explorer, so the browser opens as the signed-in user rather than elevated.
     private void OpenAsUser(string url)
     {
-        try { using (Process.Start(new ProcessStartInfo("explorer.exe", "\"" + url + "\"") { UseShellExecute = false })) { } }
+        try { using (Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), "\"" + url + "\"") { UseShellExecute = false })) { } }
         catch (Exception ex) { MessageBox.Show(this, "Couldn't open the browser: " + ex.Message + "\n\n" + url, "Check for updates"); }
     }
 
-    private void ShowAbout()
+    private async void ShowAbout()
     {
-        MessageBox.Show(this,
-            "openbootcamp\n\nPower modes, fan control, Touch Bar and battery tools for Intel Macs with the Apple T2 chip running Windows.\n\n"
+        if (MessageBox.Show(this,
+            "openbootcamp " + UpdateCheck.Current.ToString(3) + "\n\nPower modes, fan control, Touch Bar and battery tools for Intel Macs with the Apple T2 chip running Windows.\n\n"
             + "Model: " + (String.IsNullOrEmpty(model) ? "Unknown" : model) + "\nManufacturer: " + manufacturer
-            + "\n\nIncludes HidSharp, NAudio, PawnIO modules and code adapted from DFRContentHost and BootCampPerformanceControl. See the bundled licenses.",
-            "About openbootcamp", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            + "\n\nIncludes HidSharp, NAudio, PawnIO modules and code adapted from DFRContentHost and BootCampPerformanceControl. See the bundled licenses."
+            + (preview ? "" : "\n\nCheck for updates now?"),
+            "About openbootcamp", preview ? MessageBoxButtons.OK : MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+        {
+            try { await CheckForUpdates(); }
+            catch (Exception ex) { if (!IsDisposed) status.Text = "Update check failed: " + ex.Message; }
+        }
     }
 
     private void SetUpTray()
@@ -1373,7 +1408,7 @@ internal sealed partial class ControlPanel : Form
 
     private void ShowTools()
     {
-        using (Form dialog = Theme.NewWindow("openbootcamp — Tools", 560, 520))
+        using (Form dialog = Theme.NewWindow("openbootcamp — Tools", 560, 564))
         {
             const int M = 20, W = 520;
             Place(dialog, new Header("\uE90F", "Tools"), M, 16, W, 30);
@@ -1387,12 +1422,19 @@ internal sealed partial class ControlPanel : Form
                     + "prepares Microsoft's Precision Touchpad driver for it. This Mac's trackpad keeps using Apple's Boot Camp driver, so there is nothing to change here.";
             trackpad.Click += delegate { ShowTrackpadSupport(); };
             audio.Click += delegate { ShowAudioTools(); };
+            // Moved here from the main window: rare, and it undoes the Touch Bar customizing.
+            var restoreTouch = Place(dialog, new FlatButton("", "Restore Apple Touch Bar"), M, 108, (W - 8) / 2, 40);
+            var report = Place(dialog, new FlatButton("", "Diagnostic report…"), M + (W - 8) / 2 + 8, 108, (W - 8) / 2, 40);
+            restoreTouch.Enabled = !preview && touchBarPath != null;
+            if (touchBarPath == null) restoreTouch.Unavailable = "The Touch Bar already uses Apple's driver (or this Mac has none).";
+            restoreTouch.Click += async delegate { dialog.Close(); await TouchBarSetupClicked(); };
+            report.Click += delegate { ShowDiagnostics(); };
 
             var head = Place(dialog, new Header("\uE9D9", "System check"), M, 124, W, 30);
             head.Detail = "Version " + Application.ProductVersion.Replace(".0.0", ".0");
-            var list = Place(dialog, new CheckList { Placeholder = preview ? "Disabled in preview mode." : "Checking…" }, M, 162, W, 7 * 40);
-            var copy = Place(dialog, new FlatButton("\uE8C8", "Copy report for support"), M, 162 + 7 * 40 + 14, 260, 40);
-            var note = Place(dialog, new Caption("", 9f, Theme.Muted), M + 272, 162 + 7 * 40 + 14, W - 272, 40);
+            var list = Place(dialog, new CheckList { Placeholder = preview ? "Disabled in preview mode." : "Checking…" }, M, 206, W, 7 * 40);
+            var copy = Place(dialog, new FlatButton("\uE8C8", "Copy report for support"), M, 206 + 7 * 40 + 14, 260, 40);
+            var note = Place(dialog, new Caption("", 9f, Theme.Muted), M + 272, 206 + 7 * 40 + 14, W - 272, 40);
             copy.Enabled = false;
             System.Collections.Generic.List<string[]> rows = null;
             copy.Click += async delegate
@@ -1550,7 +1592,7 @@ internal sealed partial class ControlPanel : Form
         return s.ToString();
     }
 
-    // Full report for Settings → Diagnostics: system check rows, then the hardware report.
+    // Full report for Tools → Diagnostic report: system check rows, then the hardware report.
     private string FullReport(string touch)
     {
         return ChecksText(BuildChecks(touch)) + Environment.NewLine + BuildReport();

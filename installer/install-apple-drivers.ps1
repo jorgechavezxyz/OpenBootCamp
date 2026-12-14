@@ -7,8 +7,10 @@
 # Windows still checks every driver's signature when pnputil installs it.
 param(
     [string] $Model,              # default: this Mac's model identifier (e.g. MacBookPro15,2)
-    [string] $SevenZip,           # path to 7z.exe
-    [string] $Work = (Join-Path $env:TEMP 'openbootcamp-drivers'),
+    [string] $SevenZip = (Join-Path $PSScriptRoot '7z.exe'),   # path to 7z.exe
+    # Kept across the restart between passes (SYSTEM's TEMP is a different folder from setup's).
+    [string] $Work = (Join-Path $env:ProgramData 'openbootcamp\bootcamp-drivers'),
+    [switch] $Resume,             # run by the startup task after a restart: another pass, then clean up
     [string] $Source,             # an already-extracted Boot Camp folder (offline / no Wi-Fi)
     [switch] $All,                # also update devices that work with a generic driver
     [switch] $DryRun,             # download and match, but install nothing
@@ -24,7 +26,7 @@ $Catalog = 'https://swscan.apple.com/content/catalogs/others/index-11-10.15-10.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $log = Join-Path $env:ProgramData 'openbootcamp\apple-drivers.log'
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
-function Write-Step([string] $text) { $line = (Get-Date -Format 'HH:mm:ss') + '  ' + $text; Write-Host $line; Add-Content $log $line }
+function Write-Step([string] $text) { $line = (Get-Date -Format 'HH:mm:ss') + '  ' + $text; Write-Host $line; try { Add-Content $log $line -ErrorAction Stop } catch { } }
 
 # Devices that need a driver: present, with a Device Manager problem (no driver, failed start...).
 function Get-NeedyDevices {
@@ -238,14 +240,100 @@ function Install-PrecisionTouchpadCore([string] $model) {
     return 0
 }
 
+# Driver updates Windows Update offers this PC that aren't installed yet. Returns how many were
+# installed. Problems are logged, never fatal: Windows Update will still offer them later.
+function Install-WindowsUpdateDrivers {
+    try {
+        Write-Step 'Asking Windows Update for the remaining drivers...'
+        $session = New-Object -ComObject Microsoft.Update.Session
+        $session.ClientApplicationID = 'openbootcamp'
+        $found = $session.CreateUpdateSearcher().Search("IsInstalled=0 and Type='Driver' and IsHidden=0").Updates
+        if ($found.Count -eq 0) { Write-Step 'Windows Update has no drivers to add.'; return 0 }
+        $list = New-Object -ComObject Microsoft.Update.UpdateColl
+        foreach ($u in $found) { Write-Step "  - $($u.Title)"; if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$list.Add($u) }
+        if ($DryRun) { return 0 }
+        $download = $session.CreateUpdateDownloader(); $download.Updates = $list; [void]$download.Download()
+        $install = $session.CreateUpdateInstaller(); $install.Updates = $list
+        $result = $install.Install()
+        $ok = 0; for ($i = 0; $i -lt $list.Count; $i++) { if ($result.GetUpdateResult($i).ResultCode -eq 2) { $ok++ } }
+        Write-Step "Windows Update installed $ok of $($list.Count) driver(s)."
+        return $ok
+    } catch { Write-Step "Windows Update drivers skipped: $($_.Exception.Message)"; return 0 }
+}
+
+$TaskName = '\openbootcamp\Apple drivers'
+$PassFile = Join-Path $env:ProgramData 'openbootcamp\apple-drivers-pass.txt'
+$MaxPasses = 3
+
+# Deletes a folder tree as SYSTEM without following links inside it (Windows PowerShell's
+# Remove-Item -Recurse follows junctions, which would let a planted link point it at other files).
+function Remove-Tree([string] $path) {
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $item = Get-Item -LiteralPath $path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { [IO.Directory]::Delete($path, $false); return }
+    Invoke-Native "$env:WINDIR\System32\cmd.exe" @('/d', '/c', 'rmdir', '/s', '/q', $path) | Out-Null
+    if (Test-Path -LiteralPath $path) { throw "Could not remove $path" }
+}
+
+# Ends the run. 3 = drivers were installed and new devices may appear after a restart: keep the
+# download for the next pass. Anything else (or the last allowed pass) is final: clean up.
+function Exit-Pass([int] $code) {
+    $pass = 1; try { $pass = [int](Get-Content $PassFile -ErrorAction Stop) + 1 } catch { }
+    if ($code -eq 3 -and $pass -ge $MaxPasses) { Write-Step "Stopping after $pass passes."; $code = 0 }
+    if ($code -eq 3 -and -not $DryRun) {
+        Set-Content $PassFile $pass
+        Write-Step 'Restart Windows to finish: more Apple devices can appear once these drivers load.'
+    } else {
+        Remove-Item $PassFile -ErrorAction SilentlyContinue
+        if ($Resume) { Invoke-Native schtasks.exe @('/Delete', '/F', '/TN', $TaskName) | Out-Null }
+        if (-not $Keep -and -not $Source -and -not $DryRun) { try { Remove-Tree $Work } catch { } }
+    }
+    exit $code
+}
+
+# The download folder is in ProgramData, where users can create files, and the startup pass
+# installs drivers from it as SYSTEM: only Administrators and SYSTEM may write there. A folder
+# that existed before this run (not left by an earlier pass of ours) is not trusted: start over.
+function Protect-WorkFolder {
+    if ($Source -or $DryRun) { return }
+    # Ours only if Administrators or SYSTEM own it, nobody else may write to it, and an earlier
+    # pass left its counter.
+    if (Test-Path $Work) {
+        $trusted = $false
+        try {
+            $acl = Get-Acl $Work
+            $owner = (New-Object Security.Principal.NTAccount($acl.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value
+            $others = @($acl.Access | Where-Object {
+                $sid = ''; try { $sid = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { }
+                $sid -notin @('S-1-5-18', 'S-1-5-32-544') -and ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]'Write, Modify, CreateFiles, AppendData')
+            })
+            $trusted = $owner -in @('S-1-5-18', 'S-1-5-32-544') -and $others.Count -eq 0 -and (Test-Path $PassFile)
+        } catch { }
+        if (-not $trusted) { Remove-Tree $Work }
+    }
+    if (-not (Test-Path $Work)) {
+        New-Item -ItemType Directory $Work | Out-Null
+        Invoke-Native icacls.exe @($Work, '/setowner', '*S-1-5-32-544') | Out-Null
+        Invoke-Native icacls.exe @($Work, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F') | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not protect the driver download folder.' }
+    }
+}
+
 try {
+    if ((Get-Item -LiteralPath (Split-Path $Work) -Force -ErrorAction SilentlyContinue).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$(Split-Path $Work) is a link." }
+    Protect-WorkFolder
+    if ($Resume) {
+        Write-Step 'Continuing Apple driver setup after restart...'
+        # Early in startup: give the network up to two minutes (only needed if the download is gone).
+        for ($i = 0; $i -lt 24 -and -not (Test-Connection swscan.apple.com -Count 1 -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep 5 }
+    }
     if (-not $SevenZip -or -not (Test-Path $SevenZip)) { throw '7-Zip (7z.exe) is required.' }
     $model = Get-MacModel
     if ((Get-CimInstance Win32_ComputerSystem).Manufacturer -notmatch 'Apple' -and -not $Model) {
-        Write-Step 'Not an Apple computer; nothing to do.'; exit 0
+        Write-Step 'Not an Apple computer; nothing to do.'; Exit-Pass 0
     }
     $needy = @(Get-NeedyDevices)
-    if (-not $needy) { Write-Step "All devices on this $model have working drivers."; exit (Install-PrecisionTouchpad $model) }
+    if (-not $needy) { Write-Step "All devices on this $model have working drivers."; Exit-Pass (Install-PrecisionTouchpad $model) }
     Write-Step "Devices without a working driver: $($needy.Count)"
     $needy | ForEach-Object { Write-Step "  - $($_.Name) [code $($_.ConfigManagerErrorCode)]" }
 
@@ -286,12 +374,16 @@ try {
         if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010 -and $LASTEXITCODE -ne 259) { $failed++; Write-Step "  failed ($LASTEXITCODE): $($output | Select-Object -Last 1)" }
     }
     foreach ($device in $unmatched) { Write-Step "No Apple driver for: $($device.Name)" }
+    # Many devices on T2 Macs (and the Wi-Fi card) get their drivers from Windows Update, not Boot
+    # Camp. A fresh Windows only fetches those later on its own: ask for them now.
+    if ($unmatched -and -not $All) { $wu = Install-WindowsUpdateDrivers; if ($wu -gt 0) { $matched['Windows Update'] = @('wu') } }
     Write-Step ("{2} {0} driver(s){1}." -f ($matched.Count - $failed), $(if ($failed) { ", $failed failed" } else { '' }), $(if ($DryRun) { 'Would install' } else { 'Installed' }))
     $failed += Install-PrecisionTouchpad $model
-    if (-not $Keep -and -not $Source -and -not $DryRun) { Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue }
-    exit $(if ($failed) { 1 } else { 0 })
+    if ($failed) { Exit-Pass 1 }
+    # Something was installed: devices behind it may appear after a restart.
+    Exit-Pass $(if ($matched.Count -gt 0) { 3 } else { 0 })
 }
 catch {
     Write-Step "Error: $($_.Exception.Message)"
-    exit 2
+    Exit-Pass 2
 }

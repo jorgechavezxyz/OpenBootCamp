@@ -126,6 +126,7 @@ internal sealed class WifiRecovery : IDisposable
         if (pnpId == null) return;
         try
         {
+            if (!Present()) { Recover("the Wi-Fi adapter disappeared from the system"); return; }
             using (var q = new ManagementObjectSearcher("SELECT ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPDeviceID = '" + pnpId.Replace("\\", "\\\\").Replace("'", "") + "'"))
                 using (ManagementObjectCollection c = q.Get())
                 foreach (ManagementObject d in c)
@@ -151,6 +152,13 @@ internal sealed class WifiRecovery : IDisposable
     {
         if (!Enabled && !manual) { TouchBarLog.Write("Wi-Fi failure (recovery off): " + reason); return; }
         if (stopping) return;
+        // The card already fell off the bus and couldn't be found again: only a full shutdown brings
+        // it back, so don't keep restarting its port. A manual fix still tries.
+        if (gone && !manual)
+        {
+            if (!Present()) return;
+            gone = false;
+        }
         if (!Monitor.TryEnter(gate))
         {
             // A restart is running: it checks for failures logged during it when it ends.
@@ -184,7 +192,10 @@ internal sealed class WifiRecovery : IDisposable
             string detail;
             try
             {
-                RestartAdapter();
+                // The card can drop off the PCI bus entirely (Windows 11 + Broadcom on T2 Macs):
+                // there is then nothing to turn off and on, so look for it on the bus again.
+                if (!Present()) BringBack();
+                else RestartAdapter();
                 for (int i = 0; i < 30 && !ok && !stopping; i++)
                 {
                     Thread.Sleep(1000);
@@ -201,6 +212,7 @@ internal sealed class WifiRecovery : IDisposable
             last = DateTime.UtcNow;
             TouchBarLog.Write("Wi-Fi recovery: " + detail);
             Publish(ok ? "ok" : "fail", detail);
+            if (!ok && !Present()) { gone = true; return; }
             bool failedDuring = false;
             try { failedDuring = !LastFailureBefore(started.AddSeconds(5)); } catch (Exception) { }
             // Not back yet: try once more after the quiet period instead of leaving it broken.
@@ -215,6 +227,7 @@ internal sealed class WifiRecovery : IDisposable
     }
 
     private volatile bool stopping;
+    private volatile bool gone;   // fell off the bus and a rescan didn't find it
 
     // Looks at the adapter again after a delay and restarts it if it still isn't working.
     // Events within this long of a restart are treated as part of the same failure. It was 90 s, but
@@ -369,7 +382,11 @@ internal sealed class WifiRecovery : IDisposable
     private void Reconnect()
     {
         string profile = LastProfile();
-        if (profile == null || profile.IndexOf('"') >= 0) return;
+        // The profile name comes from a network's name (anyone nearby picks it): only pass names that
+        // can't end the quoted argument (a quote, or a trailing backslash that escapes the quote) or
+        // carry control characters.
+        if (profile == null || profile.IndexOf('"') >= 0 || profile.EndsWith("\\") || profile.Length > 256) return;
+        foreach (char ch in profile) if (Char.IsControl(ch)) return;
         // Name the interface too: with a second Wi-Fi adapter (a USB dongle) netsh needs it.
         string iface = null;
         try { using (ManagementObject a = Adapter("NetConnectionID")) if (a != null) iface = Convert.ToString(a["NetConnectionID"]); }
@@ -437,6 +454,8 @@ internal sealed class WifiRecovery : IDisposable
         return s == 2 || s == 7;
     }
 
+    private static readonly string AdapterPath = Path.Combine(Folder, "wifi-adapter.txt");
+
     private static bool FindAdapter(out string service, out string pnp)
     {
         service = pnp = null;
@@ -446,15 +465,135 @@ internal sealed class WifiRecovery : IDisposable
                 using (ManagementObjectCollection c = q.Get())
                 foreach (ManagementObject a in c)
                     using (a) { pnp = Convert.ToString(a["PnPDeviceID"]); break; }
-            if (String.IsNullOrEmpty(pnp)) return false;
-            using (var q = new ManagementObjectSearcher("SELECT ServiceName FROM Win32_NetworkAdapter WHERE PNPDeviceID = '" + pnp.Replace("\\", "\\\\").Replace("'", "") + "'"))
-                using (ManagementObjectCollection c = q.Get())
-                foreach (ManagementObject a in c)
-                    using (a) { service = Convert.ToString(a["ServiceName"]); break; }
-            return !String.IsNullOrEmpty(service);
+            if (!String.IsNullOrEmpty(pnp))
+            {
+                using (var q = new ManagementObjectSearcher("SELECT ServiceName FROM Win32_NetworkAdapter WHERE PNPDeviceID = '" + pnp.Replace("\\", "\\\\").Replace("'", "") + "'"))
+                    using (ManagementObjectCollection c = q.Get())
+                    foreach (ManagementObject a in c)
+                        using (a) { service = Convert.ToString(a["ServiceName"]); break; }
+                if (!String.IsNullOrEmpty(service))
+                {
+                    try { Directory.CreateDirectory(Folder); File.WriteAllText(AdapterPath, pnp + "\n" + service); } catch (Exception) { }
+                    return true;
+                }
+            }
         }
-        catch (Exception ex) { TouchBarLog.Write("Wi-Fi adapter lookup: " + ex.Message); return false; }
+        catch (Exception ex) { TouchBarLog.Write("Wi-Fi adapter lookup: " + ex.Message); }
+        // Not present: the card may have dropped off the bus before the service started. Use the
+        // adapter seen last time, or a Broadcom Wi-Fi device Windows has installed before.
+        return FindMissingAdapter(out service, out pnp);
     }
+
+    private static bool FindMissingAdapter(out string service, out string pnp)
+    {
+        service = pnp = null;
+        try
+        {
+            // Users can create files in ProgramData\openbootcamp, and this id goes to pnputil as
+            // SYSTEM: only trust it if it looks like a device id and Windows really has that network
+            // device (and take the service from Windows, not from the file).
+            if (File.Exists(AdapterPath))
+            {
+                string[] s = File.ReadAllText(AdapterPath).Split('\n');
+                string svc;
+                if (s.Length >= 1 && IsKnownNetDevice(s[0].Trim(), out svc)) { pnp = s[0].Trim(); service = svc; return true; }
+            }
+            using (var pci = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\PCI"))
+                if (pci != null)
+                    foreach (string dev in pci.GetSubKeyNames())
+                        if (dev.StartsWith("VEN_14E4", StringComparison.OrdinalIgnoreCase))
+                            using (var d = pci.OpenSubKey(dev))
+                                foreach (string inst in d.GetSubKeyNames())
+                                    using (var k = d.OpenSubKey(inst))
+                                    {
+                                        string svc = Convert.ToString(k.GetValue("Service"));
+                                        if (String.Equals(Convert.ToString(k.GetValue("ClassGUID")), "{4d36e972-e325-11ce-bfc1-08002be10318}", StringComparison.OrdinalIgnoreCase)
+                                            && svc.StartsWith("BCM", StringComparison.OrdinalIgnoreCase))
+                                        { pnp = @"PCI\" + dev + @"\" + inst; service = svc; return true; }
+                                    }
+        }
+        catch (Exception ex) { TouchBarLog.Write("Wi-Fi missing adapter lookup: " + ex.Message); }
+        return false;
+    }
+
+    // A PCI network device id Windows has installed (HKLM, admin-only), with its driver service.
+    internal static bool IsKnownNetDevice(string id, out string service)
+    {
+        service = null;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"^PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}[0-9A-Z&_]*\\[0-9A-Z&_.]+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return false;
+        try
+        {
+            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id))
+            {
+                if (k == null || !String.Equals(Convert.ToString(k.GetValue("ClassGUID")), "{4d36e972-e325-11ce-bfc1-08002be10318}", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                service = Convert.ToString(k.GetValue("Service"));
+                return service.Length > 0;
+            }
+        }
+        catch (Exception) { return false; }
+    }
+
+    // True if the Wi-Fi device is on the system now (not just remembered by Windows).
+    private bool Present()
+    {
+        uint dn;
+        return CM_Locate_DevNodeW(out dn, pnpId, 0) == 0;
+    }
+
+    // The card is gone from the bus: ask Windows to look for hardware again, then restart the PCIe
+    // port it sits on (that retrains the link) and look again.
+    private void BringBack()
+    {
+        TouchBarLog.Write("Wi-Fi recovery: the adapter is missing; scanning for it.");
+        Pnputil("/scan-devices");
+        if (WaitPresent(10)) return;
+        string parent = Parent();
+        if (parent != null && parent.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase))
+        {
+            TouchBarLog.Write("Wi-Fi recovery: restarting its PCIe port " + parent + ".");
+            Pnputil("/restart-device \"" + parent + "\"");
+            Pnputil("/scan-devices");
+            if (WaitPresent(20)) return;
+        }
+        throw new InvalidOperationException("The Wi-Fi card dropped off the system and Windows can't find it again. Shut the Mac down fully (not Restart) and turn it back on.");
+    }
+
+    private bool WaitPresent(int seconds)
+    {
+        for (int i = 0; i < seconds && !stopping; i++) { if (Present()) return true; Thread.Sleep(1000); }
+        return Present();
+    }
+
+    private static void Pnputil(string args)
+    {
+        var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "pnputil.exe"), args)
+        { UseShellExecute = false, CreateNoWindow = true };
+        using (var p = System.Diagnostics.Process.Start(info))
+            if (!p.WaitForExit(90000)) TouchBarLog.Write("Wi-Fi recovery: pnputil " + args + " didn't finish.");
+    }
+
+    // The parent device (PCIe root port), read even while the Wi-Fi device itself is missing.
+    private string Parent()
+    {
+        uint dn;
+        if (CM_Locate_DevNodeW(out dn, pnpId, 1 /* CM_LOCATE_DEVNODE_PHANTOM */) != 0) return null;
+        var key = new DEVPROPKEY { fmtid = new Guid("4340a6c5-93fa-4706-972c-7b648008a5a7"), pid = 8 };   // DEVPKEY_Device_Parent
+        uint type, size = 1024;
+        var buf = new byte[size];
+        if (CM_Get_DevNode_PropertyW(dn, ref key, out type, buf, ref size, 0) != 0) return null;
+        return System.Text.Encoding.Unicode.GetString(buf, 0, (int)size).TrimEnd('\0');
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct DEVPROPKEY { public Guid fmtid; public uint pid; }
+
+    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int CM_Locate_DevNodeW(out uint devInst, string deviceId, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll")]
+    private static extern int CM_Get_DevNode_PropertyW(uint devInst, ref DEVPROPKEY key, out uint type, byte[] buffer, ref uint size, uint flags);
 
     public void Dispose()
     {

@@ -2,7 +2,7 @@
 ; Output: outputs\dist\openbootcamp-setup-<version>.exe
 
 #define AppName "openbootcamp"
-#define AppVersion "0.5.4"
+#define AppVersion "0.5.5"
 #define AppExe "openbootcamp.exe"
 #define Root ".."
 #define Out "..\.."
@@ -68,9 +68,9 @@ Name: "startup"; Description: "Start openbootcamp in the tray when I sign in"
 [Run]
 ; After an upgrade: restart the ThrottleStop add-on (setup closed it) and repair its sign-in task.
 Filename: "{app}\{#AppExe}"; Parameters: "--throttlestop run --quiet"; Check: ThrottleStopAddon; Flags: runhidden waituntilterminated
-Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-setup"; StatusMsg: "Setting up the Touch Bar..."; Tasks: touchbar; Flags: waituntilterminated
+Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-setup"; StatusMsg: "Setting up the Touch Bar..."; Tasks: touchbar; Flags: runhidden waituntilterminated
 ; The background service (power limits, charge limit, lock-screen Touch Bar) is always installed.
-Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-service-setup"; StatusMsg: "Installing the openbootcamp service..."; Flags: waituntilterminated
+Filename: "{app}\{#AppExe}"; Parameters: "--touch-bar-service-setup"; StatusMsg: "Installing the openbootcamp service..."; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; Parameters: "--tray"; Description: "Start openbootcamp"; Flags: nowait postinstall runasoriginaluser
 
 Filename: "{sys}\reg.exe"; Parameters: "add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ""{#AppName}"" /t REG_SZ /d ""\""{app}\{#AppExe}\"" --tray"" /f"; Tasks: startup; Flags: runhidden runasoriginaluser waituntilterminated
@@ -237,21 +237,56 @@ begin
   RegWriteDWordValue(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver', 1);
 end;
 
+var
+  AppleDriversRestart: Boolean;
+
+function EscapeQuotes(S: String): String;
+begin
+  StringChangeEx(S, '"', '\"', True);
+  Result := S;
+end;
+
+// Drivers for T2 Macs come in layers: devices behind the T2 (keyboard, trackpad, audio, camera...)
+// only show up once the drivers for the bridge itself are loaded, often only after a restart. The
+// script exits 3 when it installed drivers and should look again: a task runs it again at the next
+// startup (as SYSTEM, hidden), and it removes that task itself once nothing more is missing.
+procedure ScheduleAppleDriverResume;
+var
+  Code: Integer;
+  Cmd: String;
+begin
+  Cmd := '"' + ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe') + '" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' +
+    ExpandConstant('{app}\tools\install-apple-drivers.ps1') + '" -Resume';
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/Create /F /TN "openbootcamp\Apple drivers" /SC ONSTART /DELAY 0000:30 /RU SYSTEM /RL HIGHEST /TR "' +
+    EscapeQuotes(Cmd) + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if Code <> 0 then Log('Could not schedule the Apple driver pass after restart (schtasks ' + IntToStr(Code) + ')');
+end;
+
+function NeedRestart(): Boolean;
+begin
+  Result := AppleDriversRestart;
+end;
+
 // Brigadier-style: finds this Mac's Boot Camp package in Apple's catalog, verifies it, and installs
 // only drivers for devices that have none. Does nothing (and downloads nothing) if all devices work.
 procedure InstallAppleDrivers;
 var
   Code: Integer;
 begin
-  WizardForm.StatusLabel.Caption := 'Checking for missing Apple drivers (may download from Apple)...';
-  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -File "' +
+  WizardForm.StatusLabel.Caption := 'Installing missing Apple drivers (may download about 1 GB from Apple)...';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' +
     ExpandConstant('{app}\tools\install-apple-drivers.ps1') + '" -SevenZip "' + ExpandConstant('{app}\tools\7z.exe') + '"',
-    '', SW_SHOWMINNOACTIVE, ewWaitUntilTerminated, Code);
-  if Code = 2 then
-    MsgBox('Some Apple drivers are missing but could not be installed (for example, no internet connection).' + #13#10#13#10 +
-      'Connect with Ethernet or USB tethering, then run setup again. Details: ' + ExpandConstant('{commonappdata}\openbootcamp\apple-drivers.log'), mbInformation, MB_OK)
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if Code = 3 then
+  begin
+    AppleDriversRestart := True;
+    ScheduleAppleDriverResume;
+  end
+  else if Code = 2 then
+    SuppressibleMsgBox('Some Apple drivers are missing but could not be installed (for example, no internet connection).' + #13#10#13#10 +
+      'Connect with Ethernet or USB tethering, then run setup again. Details: ' + ExpandConstant('{commonappdata}\openbootcamp\apple-drivers.log'), mbInformation, MB_OK, IDOK)
   else if Code = 1 then
-    MsgBox('Some Apple drivers failed to install. Details: ' + ExpandConstant('{commonappdata}\openbootcamp\apple-drivers.log'), mbInformation, MB_OK);
+    SuppressibleMsgBox('Some Apple drivers failed to install. Details: ' + ExpandConstant('{commonappdata}\openbootcamp\apple-drivers.log'), mbInformation, MB_OK, IDOK);
 end;
 
 // An earlier install already kept the driver: no need to fetch and remove Macs Fan Control again.
@@ -313,7 +348,10 @@ begin
     if WizardIsTaskSelected('appledrivers') then
       InstallAppleDrivers;
     if WizardIsTaskSelected('pawnio') and FileExists(ExpandConstant('{tmp}\PawnIO_setup.exe')) then
-      RunOrWarn(ExpandConstant('{tmp}\PawnIO_setup.exe'), '', 'The PawnIO installer', SW_SHOW);
+    begin
+      WizardForm.StatusLabel.Caption := 'Installing PawnIO...';
+      RunOrWarn(ExpandConstant('{tmp}\PawnIO_setup.exe'), '-install -silent', 'The PawnIO installer', SW_HIDE);
+    end;
     if WizardIsTaskSelected('mfc') and FileExists(ExpandConstant('{tmp}\macsfancontrol_setup.exe')) then
     begin
       WizardForm.StatusLabel.Caption := 'Installing the fan control driver...';
@@ -347,6 +385,7 @@ begin
         RegDeleteValue(HKU, Users[I] + '\Software\Microsoft\Windows\CurrentVersion\Run', '{#AppName}');
     StopService;
     Exec(ExpandConstant('{sys}\sc.exe'), 'delete T2TouchBar', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{sys}\schtasks.exe'), '/Delete /F /TN "openbootcamp\Apple drivers"', '', SW_HIDE, ewWaitUntilTerminated, Code);
     // The driver-only setup registered AppleSMC from our folder: remove that service with us.
     // Only if the service still runs our copy: a later Macs Fan Control install owns it again.
     if RegValueExists(HKLM, 'Software\openbootcamp', 'OwnsSmcDriver') and

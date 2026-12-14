@@ -4,8 +4,8 @@ using System.Threading;
 using Microsoft.Win32;
 
 // macOS trackpad behaviour on top of Apple's Precision Trackpad driver, from user mode (no driver):
-// - Two-finger click is a secondary (right) click, held while the fingers stay down, so a
-//   two-finger click-and-drag is a right-button drag (games rotate the camera with it).
+// - Two-finger click is a secondary (right) click, held while the fingers stay down. (Moving
+//   two fingers still scrolls, as Windows decides: it is not a right-button drag for games.)
 //   Windows itself turns a two-finger press into a left click.
 // - Force click: pressing harder after the click plays a firm haptic click on the trackpad and
 //   runs the chosen action (middle click by default: open link in new tab, close tab).
@@ -23,7 +23,12 @@ internal static class TrackpadGestures
     private static int clickPressure, releasedAt;
     private static Thread thread;
     private static volatile int contacts, pressure, lastReport;
-    private static bool converting, forced;
+    private static bool forced;
+    // Set on the hook thread, read and cleared on the trackpad thread too: 1 while a two-finger
+    // press is being sent as the right button. Cleared with an exchange so only one thread sends
+    // the matching right-button release.
+    private static int convertingFlag;
+    private static bool converting { get { return Volatile.Read(ref convertingFlag) != 0; } }
     private static IntPtr hook;
     private static HookProc hookProc;
     private static WndProc windowProc;
@@ -92,6 +97,42 @@ internal static class TrackpadGestures
         thread = new Thread(Run) { IsBackground = true, Name = "Trackpad gestures", Priority = ThreadPriority.Highest };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
+        // The mouse hook gets a thread of its own. Windows calls a low-level hook through the
+        // installing thread's message queue for every pointer move; sharing that queue with the
+        // trackpad's raw input (100+ reports a second) made each move wait behind touch reports,
+        // which delayed every move.
+        hookThread = new Thread(RunHook) { IsBackground = true, Name = "Trackpad mouse hook", Priority = ThreadPriority.Highest };
+        hookThread.Start();
+    }
+
+    private static Thread hookThread;
+
+    private static void RunHook()
+    {
+        try
+        {
+            hookProc = MouseHook;
+            hook = SetWindowsHookEx(14, hookProc, GetModuleHandle(null), 0);
+            if (hook == IntPtr.Zero) { TouchBarLog.Write("Trackpad gestures: no mouse hook (" + Marshal.GetLastWin32Error() + ")"); return; }
+            // Every minute: put the hook back (Windows silently drops a low-level hook that was too
+            // slow under heavy load, which would end two-finger right click). A hook belongs to the
+            // thread that set it, so this runs here.
+            SetTimer(IntPtr.Zero, UIntPtr.Zero, 60000, IntPtr.Zero);
+            MSG msg;
+            while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+            {
+                if (msg.message == 0x113 && msg.hwnd == IntPtr.Zero) { try { Rehook(); } catch (Exception) { } continue; }
+                TranslateMessage(ref msg); DispatchMessage(ref msg);
+            }
+        }
+        catch (Exception ex) { TouchBarLog.Write("Trackpad mouse hook: " + ex.Message); }
+    }
+
+    private static void Rehook()
+    {
+        if (converting) return;   // never swap hooks in the middle of a converted right click
+        IntPtr fresh = SetWindowsHookEx(14, hookProc, GetModuleHandle(null), 0);
+        if (fresh != IntPtr.Zero) { IntPtr old = hook; hook = fresh; if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
     }
 
     private static void Run()
@@ -105,11 +146,8 @@ internal static class TrackpadGestures
             var device = new[] { new RAWINPUTDEVICE { usUsagePage = 0x0D, usUsage = 0x05, dwFlags = 0x100, hwndTarget = window } };
             if (!RegisterRawInputDevices(device, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE))))
             { TouchBarLog.Write("Trackpad gestures: no touchpad input (" + Marshal.GetLastWin32Error() + ")"); return; }
-            hookProc = MouseHook;
-            hook = SetWindowsHookEx(14, hookProc, GetModuleHandle(null), 0);
-            // Every minute: put the mouse hook back (Windows silently drops a low-level hook that
-            // was too slow under heavy load, which would end two-finger right click) and look for
-            // a verified trackpad again if none was found (it can appear after sign-in or wake).
+            // Every minute: look for a verified trackpad again if none was found (it can appear
+            // after sign-in or wake).
             SetTimer(window, new UIntPtr(1), 60000, IntPtr.Zero);
             MSG msg;
             while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref msg); DispatchMessage(ref msg); }
@@ -140,11 +178,6 @@ internal static class TrackpadGestures
 
     private static void Maintain()
     {
-        if (!converting)   // never swap hooks in the middle of a converted right click
-        {
-            IntPtr fresh = SetWindowsHookEx(14, hookProc, GetModuleHandle(null), 0);
-            if (fresh != IntPtr.Zero) { IntPtr old = hook; hook = fresh; if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
-        }
         if (!forceVerified) forceVerified = ForceTouchSupported;
     }
 
@@ -210,20 +243,20 @@ internal static class TrackpadGestures
 
     private static IntPtr MouseHook(int code, IntPtr w, IntPtr l)
     {
-        if (code >= 0)
+        // Pointer moves (by far the most calls) pass straight through.
+        if (code >= 0 && w.ToInt32() != 0x200)
         {
             int msg = w.ToInt32();
             bool injected = (Marshal.ReadInt32(l, 12) & 1) != 0;
             if (!injected && msg == 0x201 && contacts >= 2 && Environment.TickCount - lastReport < 250 && enabled && secondary)
             {
-                converting = true;
+                Volatile.Write(ref convertingFlag, 1);
                 Click(0x08, 0);   // right down
                 return new IntPtr(1);
             }
             if (!injected && msg == 0x202 && converting)
             {
-                converting = false;
-                Click(0x10, 0);   // right up
+                if (Interlocked.Exchange(ref convertingFlag, 0) != 0) Click(0x10, 0);   // right up
                 return new IntPtr(1);
             }
         }
@@ -232,9 +265,7 @@ internal static class TrackpadGestures
 
     private static void ReleaseRight()
     {
-        if (!converting) return;
-        converting = false;
-        Click(0x10, 0);
+        if (Interlocked.Exchange(ref convertingFlag, 0) != 0) Click(0x10, 0);
     }
 
     private static void ForceClicked()

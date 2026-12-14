@@ -36,6 +36,20 @@ internal static class OpenBootCampTests
         Check(ThrottleStopAddon.Identify((byte[])null) == null && ThrottleStopAddon.ExtractExe(new byte[10]) == null, "empty or unknown refused");
     }
 
+    // The Wi-Fi adapter id from ProgramData goes to pnputil as SYSTEM: anything that isn't a plain
+    // PCI device id (quotes, spaces, extra switches, other buses) is refused before the registry.
+    private static void WifiAdapterIds()
+    {
+        string svc;
+        Check(!WifiRecovery.IsKnownNetDevice("PCI\\VEN_14E4&DEV_4464\\1\" /delete-driver oem1.inf \"", out svc), "argument injection refused");
+        Check(!WifiRecovery.IsKnownNetDevice("PCI\\VEN_14E4&DEV_4464\\a b", out svc), "spaces refused");
+        Check(!WifiRecovery.IsKnownNetDevice("USB\\VID_05AC&PID_8233\\0", out svc), "non-PCI refused");
+        Check(!WifiRecovery.IsKnownNetDevice("PCI\\..\\..\\Something", out svc), "path climbing refused");
+        Check(!WifiRecovery.IsKnownNetDevice("", out svc), "empty refused");
+        // Well-formed but absent from the registry: still refused.
+        Check(!WifiRecovery.IsKnownNetDevice("PCI\\VEN_FFFF&DEV_FFFF&SUBSYS_00000000&REV_00\\4&0&0&00E0", out svc), "unknown device refused");
+    }
+
     private static void Run(string name, Action test)
     {
         try { test(); }
@@ -57,6 +71,7 @@ internal static class OpenBootCampTests
         Run("Helper output names", Helper);
         Run("Device path helpers", PathHelpers);
         Run("ThrottleStop add-on", ThrottleStop);
+        Run("Wi-Fi adapter ids", WifiAdapterIds);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed;
     }

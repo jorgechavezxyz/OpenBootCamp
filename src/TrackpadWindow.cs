@@ -20,7 +20,7 @@ internal sealed partial class ControlPanel
             y += 28;
             var secondary = Place(dialog, new Check("Click with two fingers to right-click"), M, y, W, 28);
             y += 28;
-            Place(dialog, new Caption("Keep both fingers down and move to right-drag (game cameras).", 9, Theme.Muted), M + I, y, W - I, 22);
+            Place(dialog, new Caption("Click with two fingers to open menus, like a mouse's right button.", 9, Theme.Muted), M + I, y, W - I, 22);
             y += 40;
 
             Place(dialog, new Caption("Force click", 10, Theme.Muted), M, y, W, 22);

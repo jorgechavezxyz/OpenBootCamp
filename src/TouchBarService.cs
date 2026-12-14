@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.ServiceProcess;
 using System.Threading;
 using System.Security.AccessControl;
+using System.Security.Principal;
+using System.IO;
 
 // Windows service "T2TouchBar": drives the Touch Bar from boot (lock screen, sign-in screen) with
 // the default layout, and steps aside while a signed-in openbootcamp owns the Touch Bar.
@@ -146,9 +148,54 @@ internal sealed class TouchBarService : ServiceBase
         catch (Exception ex) { TouchBarLog.Write("Fan check: " + ex.Message); }
     }
 
+    // ProgramData\openbootcamp holds files this service (SYSTEM) writes and acts on (power limits,
+    // charge limit, Wi-Fi state). ProgramData lets every user create files in a new folder, which
+    // would let a standard user plant or link files there: allow only SYSTEM and Administrators to
+    // write, users to read. Files a user already created there are removed.
+    internal static void SecureDataFolder()
+    {
+        try
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "openbootcamp");
+            Directory.CreateDirectory(folder);
+            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) { TouchBarLog.Write("Data folder is a link; not securing it."); return; }
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            var acl = new DirectorySecurity();
+            acl.SetAccessRuleProtection(true, false);
+            acl.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            acl.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+            acl.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+            acl.SetOwner(admins);
+            Directory.SetAccessControl(folder, acl);
+            // Anything inside not owned by SYSTEM/Administrators was put there by a user: remove it
+            // (the service and the installer recreate what they need).
+            foreach (string entry in Directory.GetFileSystemEntries(folder, "*", SearchOption.TopDirectoryOnly))
+            {
+                try
+                {
+                    bool link = (File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0;
+                    var owner = (SecurityIdentifier)File.GetAccessControl(entry).GetOwner(typeof(SecurityIdentifier));
+                    if (link || (owner != system && owner != admins))
+                    {
+                        TouchBarLog.Write("Removing a file not created by openbootcamp from its data folder: " + Path.GetFileName(entry));
+                        if (Directory.Exists(entry) && !link) Directory.Delete(entry, true);
+                        else if (Directory.Exists(entry)) Directory.Delete(entry);
+                        else File.Delete(entry);
+                    }
+                }
+                catch (Exception ex) { TouchBarLog.Write("Data folder check: " + ex.Message); }
+            }
+        }
+        catch (Exception ex) { TouchBarLog.Write("Could not secure the data folder: " + ex.Message); }
+    }
+
     private void Run()
     {
         TouchBarLog.Write("Service started.");
+        SecureDataFolder();
         ThreadPool.QueueUserWorkItem(delegate { if (!stop.WaitOne(20000)) RestoreAbandonedFans(); });
         // Start the Macs Fan Control SMC driver (demand-start) so fans and charge limit work without admin.
         try { using (var smc = new ServiceController("AppleSMC")) if (smc.Status == ServiceControllerStatus.Stopped) smc.Start(); }

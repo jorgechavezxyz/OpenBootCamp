@@ -376,7 +376,7 @@ internal sealed partial class ControlPanel
                 string url = Probes.Repo + "/issues/new?labels=bug&title=" + Uri.EscapeDataString("[" + (MacModels.Current != null ? MacModels.Current.Id : "Mac") + "] ")
                     + "&body=" + Uri.EscapeDataString(body);
                 OpenAsUser(url);
-                try { using (Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + file + "\"") { UseShellExecute = false })) { } } catch (Exception) { }
+                try { using (Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), "/select,\"" + file + "\"") { UseShellExecute = false })) { } } catch (Exception) { }
                 note.Text = "Saved to Documents. Drag the file into the issue, then submit it.";
             };
             Theme.ShowScaled(dialog, this);

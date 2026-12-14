@@ -83,7 +83,7 @@ internal sealed partial class ControlPanel
             y += 36;
             var refresh = Place(dialog, new Check("Refresh fan readings automatically"), M, y, W, 28);
             refresh.Checked = autoRefreshCooling;
-            refresh.CheckedChanged += delegate { autoRefreshCooling = refresh.Checked; };
+            refresh.CheckedChanged += delegate { autoRefreshCooling = refresh.Checked; UpdateCoolingUi(); };   // shows Refresh when manual
             y += 36;
             var bootcamp = Place(dialog, new Check("Close Apple's Boot Camp tray app while openbootcamp runs"), M, y, W, 28);
             bootcamp.Checked = BlockBootCamp;
@@ -189,12 +189,14 @@ internal sealed partial class ControlPanel
             trackpad.Click += delegate { ShowTrackpadSettings(dialog); };
             y += 56;
 
-            Place(dialog, new Caption("Diagnostics", 10, Theme.Muted), M, y, W, 22);
+            Place(dialog, new Caption("Keyboard", 10, Theme.Muted), M, y, W, 22);
             y += 28;
-            var copy = Place(dialog, new FlatButton("\uE8C8", "Diagnostic report\u2026"), M, y, 230, 36);
-            var note = Place(dialog, new Caption("Something not working? Send us a report.", 9, Theme.Muted), M + 240, y - 4, W - 240, 44);
-            copy.Click += delegate { ShowDiagnostics(); };
-            y += 56;
+            var ambient = Place(dialog, new Check("Adjust keyboard brightness to the room's light"), M, y, W, 28);
+            ambient.Checked = keyboardAuto.Checked;
+            ambient.Enabled = keyboardAuto.Enabled;
+            // The main window's (hidden) check carries the handler that applies and saves it.
+            ambient.CheckedChanged += delegate { keyboardAuto.Checked = ambient.Checked; };
+            y += 44;
 
             var close = Place(dialog, new FlatButton(null, "Done", true), M + W - 120, y, 120, 36);
             close.Click += delegate { dialog.Close(); };

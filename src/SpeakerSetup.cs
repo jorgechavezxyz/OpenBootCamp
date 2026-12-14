@@ -246,7 +246,7 @@ internal static class SpeakerSetup
 
     private static void RestartAudio()
     {
-        using (var p = Process.Start(new ProcessStartInfo("net.exe", "stop Audiosrv /y") { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(30000);
-        using (var p = Process.Start(new ProcessStartInfo("net.exe", "start Audiosrv") { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(30000);
+        using (var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "net.exe"), "stop Audiosrv /y") { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(30000);
+        using (var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "net.exe"), "start Audiosrv") { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(30000);
     }
 }
