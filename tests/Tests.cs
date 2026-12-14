@@ -50,6 +50,82 @@ internal static class OpenBootCampTests
         Check(!WifiRecovery.IsKnownNetDevice("PCI\\VEN_FFFF&DEV_FFFF&SUBSYS_00000000&REV_00\\4&0&0&00E0", out svc), "unknown device refused");
     }
 
+    private static DriverCheck.Device Dev(string name, string provider, string version, int problem, params string[] ids)
+    {
+        return new DriverCheck.Device { Id = name, Name = name, Provider = provider, Version = version, Problem = problem, HardwareIds = ids };
+    }
+
+    private static DriverCheck.Row RowFor(System.Collections.Generic.List<DriverCheck.Row> rows, string name)
+    {
+        return rows.Find(r => r.Name == name);
+    }
+
+    // Tools → Drivers: installed drivers against Apple's Boot Camp package.
+    private static void Drivers()
+    {
+        var pkg = new DriverCheck.Package { Id = "041-00000", Date = "2019-10-09" };
+        pkg.Drivers.Add(new DriverCheck.Driver { Inf = "AppleAudio.inf", Folder = "AppleAudio", Class = "MEDIA", Version = "6.1.7000.0", Ids = new[] { @"HDAUDIO\FUNC_01&VEN_106B&DEV_1880" } });
+        pkg.Drivers.Add(new DriverCheck.Driver { Inf = "bcmwdidhdpcie.inf", Folder = "BroadcomWirelessUDM64", Class = "Net", Version = "100.10.200.18", Ids = new[] { @"PCI\VEN_14E4&DEV_4464" } });
+        pkg.Drivers.Add(new DriverCheck.Driver { Inf = "AppleDFR.inf", Folder = "AppleDFR", Class = "HIDClass", Version = "6.1.7000.0", Ids = new[] { @"USB\VID_05AC&PID_8302" } });
+        pkg.Drivers.Add(new DriverCheck.Driver { Inf = "AppleNull64.inf", Folder = "AppleNullDriver", Class = "System", Version = "6.1.7000.1", Ids = new[] { @"ACPI\APP0001" } });
+        pkg.Drivers.Add(new DriverCheck.Driver { Inf = "AppleCamera64.inf", Folder = "AppleCamera", Class = "Image", Version = "6.1.6500.0", Ids = new[] { @"USB\VID_05AC&PID_8514" } });
+        var devices = new System.Collections.Generic.List<DriverCheck.Device>
+        {
+            Dev("Apple Audio Device", "Apple Inc.", "6.1.8100.4", 0, @"HDAUDIO\FUNC_01&VEN_106B&DEV_1880&SUBSYS_106B0F00", @"HDAUDIO\FUNC_01&VEN_106B&DEV_1880"),
+            Dev("Broadcom Wi-Fi", "Broadcom", "100.10.100.1", 0, @"PCI\VEN_14E4&DEV_4464&SUBSYS_0000", @"PCI\VEN_14E4&DEV_4464"),
+            Dev("USB Composite Device", "Microsoft", "10.0.26100.1", 0, @"USB\VID_05AC&PID_8302&REV_0001", @"USB\VID_05AC&PID_8302"),
+            Dev("System Device", "Apple Inc.", "6.1.8100.0", 0, @"ACPI\APP0001"),
+            Dev("System Device", "Apple Inc.", "6.1.8100.0", 0, @"ACPI\APP0001"),
+            Dev("Camera", null, null, 28, @"USB\VID_05AC&PID_8514&MI_00", @"USB\VID_05AC&PID_8514"),
+            Dev("Mystery", null, null, 28, @"PCI\VEN_1234&DEV_0001"),
+            Dev("Apple USB Precision Trackpad", "Apple", "6.1.8000.6", 0, @"USB\VID_05AC&PID_0277&MI_00"),
+            Dev("Intel thing", "Intel", "1.0", 0, @"PCI\VEN_8086&DEV_0001"),
+        };
+        var rows = DriverCheck.Compare(devices, pkg, false);
+        Equal(DriverCheck.State.Ok, RowFor(rows, "Apple Audio Device").State, "newer than Boot Camp is fine");
+        Check(RowFor(rows, "Apple Audio Device").Detail.Contains("newer than Boot Camp"), "newer is labelled");
+        Equal("Audio", RowFor(rows, "Apple Audio Device").Part, "audio part");
+        Equal(DriverCheck.State.Attention, RowFor(rows, "Broadcom Wi-Fi").State, "older than Boot Camp flagged");
+        Equal("Wi-Fi", RowFor(rows, "Broadcom Wi-Fi").Part, "Wi-Fi part");
+        Equal(DriverCheck.State.Attention, RowFor(rows, "USB Composite Device").State, "generic driver where Apple has one");
+        Equal(DriverCheck.State.Info, RowFor(DriverCheck.Compare(devices, pkg, true), "USB Composite Device").State, "Touch Bar driven by openbootcamp is not a problem");
+        Equal(2, RowFor(rows, "System Device").Count, "identical devices share a row");
+        Equal(DriverCheck.State.Broken, RowFor(rows, "Camera").State, "no driver is red");
+        Check(RowFor(rows, "Camera").Detail.Contains("AppleCamera64.inf"), "missing driver names Apple's INF");
+        Check(RowFor(rows, "Mystery").Detail.Contains("Windows Update"), "missing and not in Apple's package");
+        Equal(DriverCheck.State.Ok, RowFor(rows, "Apple USB Precision Trackpad").State, "Apple's driver from Windows Update is listed");
+        Check(RowFor(rows, "Intel thing") == null, "unrelated working devices are left out");
+        Equal(DriverCheck.State.Broken, rows[0].State, "problems first");
+        Check(DriverCheck.ParseVersion("10.25.00.8") != null && DriverCheck.ParseVersion("n/a") == null, "version parsing");
+
+        // The shipped driver list parses and knows this repo's reference Mac.
+        string file = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\drivers\apple-drivers.json");
+        var data = DriverCheck.Parse(System.IO.File.ReadAllText(file));
+        DriverCheck.Package real = DriverCheck.ForModel("MacBookPro15,2", data);
+        Check(real != null && real.Drivers.Count > 20, "MacBookPro15,2 has a driver list");
+        Check(real != null && real.Drivers.Exists(d => d.Inf == "AppleAudio.inf" && d.Version == "6.1.7000.0"), "Apple audio driver version recorded");
+        Check(DriverCheck.ForModel("MacBookPro99,9", data) == null, "unknown model has no list");
+        // Every T2 Mac has a list (tools\Build-DriverManifests.ps1).
+        foreach (string t2 in new[] { "MacBookPro15,1", "MacBookPro15,2", "MacBookPro15,3", "MacBookPro15,4", "MacBookPro16,1", "MacBookPro16,2", "MacBookPro16,3", "MacBookPro16,4",
+            "MacBookAir8,1", "MacBookAir8,2", "MacBookAir9,1", "Macmini8,1", "iMac20,1", "iMac20,2", "iMacPro1,1", "MacPro7,1" })
+        {
+            DriverCheck.Package p = DriverCheck.ForModel(t2, data);
+            Check(p != null && p.Drivers.Count > 20 && p.Drivers.Exists(d => DriverCheck.Part(d.Folder + " " + d.Inf, d.Class) == "Wi-Fi"), t2 + " has a driver list with Wi-Fi");
+        }
+        // And every other Mac in the app's model table (src\MacModels.cs).
+        string models = System.IO.File.ReadAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\src\MacModels.cs"));
+        int listed = 0;
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(models, "Add\\(\"([A-Za-z]+[0-9]+,[0-9]+)\""))
+        {
+            DriverCheck.Package p = DriverCheck.ForModel(m.Groups[1].Value, data);
+            Check(p != null && p.Drivers.Count > 20, m.Groups[1].Value + " has a driver list");
+            listed++;
+        }
+        Check(listed > 60, "model table read (" + listed + " models)");
+        // Reading the live device list works on any Windows PC.
+        Check(DriverCheck.Installed().Count > 0, "installed devices read");
+    }
+
     private static void Run(string name, Action test)
     {
         try { test(); }
@@ -72,6 +148,7 @@ internal static class OpenBootCampTests
         Run("Device path helpers", PathHelpers);
         Run("ThrottleStop add-on", ThrottleStop);
         Run("Wi-Fi adapter ids", WifiAdapterIds);
+        Run("Driver check", Drivers);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed;
     }

@@ -2,7 +2,7 @@
 ; Output: outputs\dist\openbootcamp-setup-<version>.exe
 
 #define AppName "openbootcamp"
-#define AppVersion "0.5.5"
+#define AppVersion "0.5.6"
 #define AppExe "openbootcamp.exe"
 #define Root ".."
 #define Out "..\.."
@@ -49,6 +49,7 @@ Source: "{#Root}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversio
 Source: "install-mfc-hidden.ps1"; Flags: dontcopy
 Source: "install-apple-drivers.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "7zip\7z.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "..\drivers\apple-drivers.json"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "7zip\7z.dll"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "7zip\License.txt"; DestDir: "{app}\tools"; DestName: "7-Zip-License.txt"; Flags: ignoreversion
 

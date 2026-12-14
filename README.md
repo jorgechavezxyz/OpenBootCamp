@@ -50,6 +50,7 @@ Apple stopped improving Boot Camp years ago. On Windows, an Intel Mac runs hot o
 | 🖱️ **Trackpad** | macOS-style two-finger click (right click) and force click: press harder for a deeper haptic click and a chosen action (middle click, back, forward, copy…), with Light/Medium/Firm pressure. Works on top of Apple's driver, no extra driver needed. |
 | 💡 **Keyboard backlight** | Set the keyboard backlight from the app or the Touch Bar. Like macOS, it can follow the room's light (the ambient light sensor), fades out after a minute without input and comes back at the next touch. |
 | 🩺 **Diagnostic report** | **Settings → Diagnostic report** probes the Touch Bar, drivers, firmware and battery, hides serial numbers and names, and opens a prefilled GitHub issue. |
+| 🧩 **Drivers** | **Tools → Drivers** lists each part of the Mac with its driver and compares it with Apple's Boot Camp package for the model: missing, generic, older or newer than Apple's. **Install missing drivers** fetches only what's needed. |
 | 🧰 **Tools** | System check, audio and trackpad helpers, °C / °F / both, and a shortcut to Apple's Boot Camp Control Panel for keyboard and trackpad options. Apple's Boot Camp tray app can be blocked so it doesn't fight over the same settings. |
 
 The app hides hardware-specific cards that do not apply and explains detected limits on unavailable controls.
@@ -88,9 +89,9 @@ The research behind all of this (device protocols, driver binding, SMC keys, tra
 
 ## Install
 
-Download `openbootcamp-setup-0.5.5.exe` from the [v0.5.5 pre-release](../../releases/tag/v0.5.5), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
+Download `openbootcamp-setup-0.5.6.exe` from the [v0.5.6 release](../../releases/tag/v0.5.6), or build it yourself. Setup includes the app and background service. Optional components depend on your hardware.
 
-- installs any **Apple drivers** your Mac is missing, straight from Apple, verified against Apple's catalog checksums;
+- installs any **Apple drivers** your Mac is missing, straight from Apple, verified against Apple's catalog checksum or, for older packages without one, Apple's signature; it skips the download when Apple's package has nothing for your Mac's devices;
 - installs the **fan control driver** (one checkbox, on by default): the Macs Fan Control release is downloaded, verified by SHA-256, and removed again, keeping only its signed SMC driver;
 - installs PawnIO for CPU power limits;
 - optionally starts openbootcamp when you sign in.

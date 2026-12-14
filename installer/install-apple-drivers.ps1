@@ -15,7 +15,11 @@ param(
     [switch] $All,                # also update devices that work with a generic driver
     [switch] $DryRun,             # download and match, but install nothing
     [switch] $Keep,               # keep the download and extracted files
-    [switch] $NoPrecisionTouchpad # skip the precision touchpad driver for pre-2018 Macs
+    [switch] $NoPrecisionTouchpad, # skip the precision touchpad driver for pre-2018 Macs
+    [string] $Manifest,           # write the Boot Camp package's driver list (JSON) here; installs nothing
+    # Each Mac's Boot Camp driver list (tools\Build-DriverManifests.ps1): tells before the
+    # download whether Apple's package has anything for the devices that need a driver.
+    [string] $DriverList = (Join-Path $PSScriptRoot 'apple-drivers.json')
 )
 $ErrorActionPreference = 'Stop'
 $PrecisionUrl = 'https://github.com/imbushuo/mac-precision-touchpad/releases/download/2105-3979/Drivers-amd64-ReleaseMSSigned.zip'
@@ -27,6 +31,9 @@ $Catalog = 'https://swscan.apple.com/content/catalogs/others/index-11-10.15-10.1
 $log = Join-Path $env:ProgramData 'openbootcamp\apple-drivers.log'
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 function Write-Step([string] $text) { $line = (Get-Date -Format 'HH:mm:ss') + '  ' + $text; Write-Host $line; try { Add-Content $log $line -ErrorAction Stop } catch { } }
+
+# A device's name for the log; some unconfigured devices have none, so their ID stands in.
+function Get-DeviceName($device) { if ($device.Name -and $device.Name.Trim()) { $device.Name } else { $device.PNPDeviceID } }
 
 # Devices that need a driver: present, with a Device Manager problem (no driver, failed start...).
 function Get-NeedyDevices {
@@ -86,8 +93,42 @@ function Get-HexHash([Security.Cryptography.HashAlgorithm] $algorithm, [IO.Strea
     -join ($algorithm.Hash | ForEach-Object { $_.ToString('x2') })
 }
 
-# The catalog's Digest is the SHA-1 of the package's xar table of contents, and the table of
-# contents holds a checksum for every file in the package: verify that whole chain.
+# Apple Root CA (SHA-1 thumbprint): Boot Camp packages are signed by Apple's "Software Update"
+# certificate, issued under it.
+$AppleRootCA = '611E5B662C593A08FF58D14AE22452D198DF6C60'
+
+# The table of contents' SHA-1 must be the one Apple signed: the RSA signature in the heap, made
+# with the package's own "Software Update" certificate, which must chain to Apple Root CA (pinned,
+# so Windows' root store doesn't matter; expired certificates still count, the packages are old).
+function Test-XarSignature($toc, [IO.Stream] $stream, [long] $heap, [string] $tocHash) {
+    $check = $toc.SelectSingleNode('/xar/toc/checksum')
+    $signature = $toc.SelectSingleNode('/xar/toc/signature[@style="RSA"]')
+    if (-not $check -or -not $signature) { throw 'The package is not signed.' }
+    $read = { param($offset, $size) $buffer = New-Object byte[] $size; $stream.Position = $heap + $offset; if ($stream.Read($buffer, 0, $size) -ne $size) { throw 'The package is truncated.' }; , $buffer }
+    $digest = [byte[]] -split ($tocHash -replace '..', '0x$& ')
+    $stored = & $read ([long]$check.offset) ([int]$check.size)
+    if ([Convert]::ToBase64String($stored) -ne [Convert]::ToBase64String($digest)) { throw 'The package''s table of contents is damaged.' }
+    $certs = @($signature.SelectNodes('.//*[local-name()="X509Certificate"]') | ForEach-Object {
+        New-Object Security.Cryptography.X509Certificates.X509Certificate2(, [Convert]::FromBase64String(($_.InnerText -replace '\s', '')))
+    })
+    if (-not $certs) { throw 'The package has no signing certificate.' }
+    $leaf = $certs[0]
+    if ($leaf.GetNameInfo('SimpleName', $false) -ne 'Software Update' -or $leaf.Subject -notmatch 'O=Apple Inc\.') { throw "The package is signed by $($leaf.Subject), not Apple Software Update." }
+    $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
+    $chain.ChainPolicy.RevocationMode = 'NoCheck'
+    $chain.ChainPolicy.VerificationFlags = 'AllowUnknownCertificateAuthority, IgnoreNotTimeValid'
+    foreach ($c in $certs | Select-Object -Skip 1) { [void]$chain.ChainPolicy.ExtraStore.Add($c) }
+    $built = $chain.Build($leaf)
+    $root = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate
+    $problems = @($chain.ChainStatus | Where-Object { $_.Status -notin 'NoError', 'UntrustedRoot', 'NotTimeValid' })
+    if (-not $built -or $problems -or $root.Thumbprint -ne $AppleRootCA) { throw 'The package''s signature does not lead to Apple Root CA.' }
+    $sig = & $read ([long]$signature.offset) ([int]$signature.size)
+    if (-not $leaf.PublicKey.Key.VerifyHash($digest, '1.3.14.3.2.26', $sig)) { throw 'The package''s signature is not valid.' }
+}
+
+# The catalog's Digest is the SHA-1 of the package's xar table of contents (older packages have
+# none: then Apple's signature on it is checked instead), and the table of contents holds a
+# checksum for every file in the package: verify that whole chain.
 function Test-XarPackage([string] $path, [string] $digest) {
     $stream = [IO.File]::OpenRead($path)
     try {
@@ -97,7 +138,7 @@ function Test-XarPackage([string] $path, [string] $digest) {
         $headerSize = $header[4] * 256 + $header[5]
         $tocSize = [long]0; for ($i = 8; $i -lt 16; $i++) { $tocSize = $tocSize * 256 + $header[$i] }
         $tocHash = Get-HexHash ([Security.Cryptography.SHA1]::Create()) $stream $headerSize $tocSize
-        if ($tocHash -ne $digest.ToLowerInvariant()) { throw "The download doesn't match Apple's catalog." }
+        if ($digest -and $tocHash -ne $digest.ToLowerInvariant()) { throw "The download doesn't match Apple's catalog." }
 
         $stream.Position = $headerSize + 2   # skip the zlib header
         $inflate = New-Object IO.Compression.DeflateStream($stream, [IO.Compression.CompressionMode]::Decompress, $true)
@@ -105,6 +146,7 @@ function Test-XarPackage([string] $path, [string] $digest) {
         $toc.XmlResolver = $null
         $toc.Load((New-Object IO.StreamReader($inflate)))
         $heap = $headerSize + $tocSize
+        if (-not $digest) { Test-XarSignature $toc $stream $heap $tocHash }
         $files = $toc.SelectNodes('//file[data]')
         if ($files.Count -eq 0) { throw 'The package lists no files.' }
         foreach ($file in $files) {
@@ -139,6 +181,7 @@ function Get-BootCampFolder {
     $package = Find-BootCampPackage $model
     if (-not $package) { throw "Apple's catalog has no Boot Camp drivers for $model." }
     Write-Step ("Boot Camp package {0} ({1:N0} MB, {2:yyyy-MM-dd})" -f $package.Id, ($package.Size / 1MB), $package.Date)
+    $script:Package = $package
 
     New-Item -ItemType Directory -Force $Work | Out-Null
     $pkg = Join-Path $Work "$($package.Id).pkg"
@@ -149,10 +192,9 @@ function Get-BootCampFolder {
         $web.DownloadFile($package.Url, $pkg)
     }
     if ((Get-Item $pkg).Length -ne $package.Size) { Remove-Item $pkg; throw 'The download is incomplete.' }
-    if (-not $package.Digest) { throw "Apple's catalog lists no checksum for this package, so it can't be verified. Use -Source with drivers you trust." }
     try { Test-XarPackage $pkg $package.Digest }
     catch { Remove-Item $pkg; throw }
-    Write-Step 'Package verified against Apple''s catalog.'
+    Write-Step $(if ($package.Digest) { 'Package verified against Apple''s catalog.' } else { 'Package verified by Apple''s signature (the catalog lists no checksum for it).' })
 
     # BootCampESD.pkg (xar) -> Payload (gzip) -> Payload~ (cpio) -> WindowsSupport.dmg
     $unpack = Join-Path $Work 'unpack'
@@ -187,6 +229,93 @@ function Get-DriverIndex([string] $folder) {
         }
         if ($ids) { [pscustomobject]@{ Path = $inf.FullName; Ids = @($ids | Sort-Object -Unique) } }
     }
+}
+
+# Hardware ID -> the drivers (INF paths, or folder\inf names from the driver list) that list it.
+function New-DriverLookup($drivers) {
+    $lookup = @{}
+    foreach ($d in $drivers) {
+        foreach ($id in $d.Ids) {
+            $key = $id.ToUpperInvariant()
+            if (-not $lookup.ContainsKey($key)) { $lookup[$key] = New-Object Collections.Generic.List[string] }
+            if (-not $lookup[$key].Contains($d.Key)) { $lookup[$key].Add($d.Key) }
+        }
+    }
+    $lookup
+}
+
+# Every driver in the package that could drive this device. Several INFs often list the same ID
+# (Intel's real ME driver and Apple's null driver, two Broadcom Bluetooth drivers...): all of them
+# are offered and Windows keeps the best-ranked (signature, ID match, date, version), as Apple's
+# own Boot Camp setup does. A hardware ID match always outranks a compatible ID one, so compatible
+# IDs only count when no driver lists any of the hardware IDs.
+function Find-DriverCandidates($lookup, $device) {
+    foreach ($tier in @(, @($device.HardwareID)) + @(, @($device.CompatibleID))) {
+        $hits = @()
+        foreach ($id in $tier) {
+            if (-not $id) { continue }
+            $list = $lookup[$id.ToUpperInvariant()]
+            if ($list) { $hits += @($list) }
+        }
+        if ($hits) { return @($hits | Sort-Object -Unique) }
+    }
+    @()
+}
+
+# The built-in driver list's entry for this model, or $null (no list, or a model it doesn't cover).
+function Get-ListedPackage([string] $model) {
+    if (-not $DriverList -or -not (Test-Path -LiteralPath $DriverList)) { return $null }
+    try {
+        $data = [IO.File]::ReadAllText($DriverList) | ConvertFrom-Json
+        $id = $data.models.$model
+        if (-not $id) { return $null }
+        $package = $data.packages.$id
+        [pscustomobject]@{
+            Id      = $id
+            Drivers = @($package.drivers | ForEach-Object { [pscustomobject]@{ Key = "$($_.folder)\$($_.inf)"; Ids = @($_.ids) } })
+        }
+    } catch { Write-Step "Driver list unreadable, checking the package itself: $($_.Exception.Message)"; $null }
+}
+
+# Ends a run that installed $installed driver(s) with $failed failures: Windows Update for what
+# Apple has no driver for, the precision touchpad driver, then the exit code.
+function Complete-Run([int] $installed, [int] $failed, $unmatched) {
+    foreach ($device in $unmatched) { Write-Step "No Apple driver for: $(Get-DeviceName $device)" }
+    # Many devices on T2 Macs (and the Wi-Fi card) get their drivers from Windows Update, not Boot
+    # Camp. A fresh Windows only fetches those later on its own: ask for them now.
+    if ($unmatched -and -not $All) { $wu = Install-WindowsUpdateDrivers; if ($wu -gt 0) { $installed++ } }
+    $failed += Install-PrecisionTouchpad $model
+    if ($failed) { Exit-Pass 1 }
+    # Something was installed: devices behind it may appear after a restart.
+    Exit-Pass $(if ($installed -gt 0) { 3 } else { 0 })
+}
+
+# For the app's Drivers page: every driver in the package with its class, version and the hardware
+# IDs it supports, so installed drivers can be compared without downloading the package again.
+function Write-DriverManifest([string] $folder, [string] $path) {
+    $drivers = foreach ($inf in Get-ChildItem $folder -Recurse -Filter *.inf | Sort-Object FullName) {
+        $text = Get-Content $inf.FullName -Raw -ErrorAction SilentlyContinue
+        if (-not $text -or $text -notmatch '(?i)NTamd64') { continue }
+        $ids = [regex]::Matches($text, '(?im)^[^;\r\n=]*=[^,\r\n]*,\s*([^;\r\n]+)') | ForEach-Object {
+            $_.Groups[1].Value -split ',' | ForEach-Object { $_.Trim().ToUpperInvariant() } | Where-Object { $_ -match '\\' }
+        }
+        if (-not $ids) { continue }
+        [ordered]@{
+            inf     = $inf.Name
+            folder  = (Split-Path -Leaf $inf.DirectoryName)
+            class   = ([regex]::Match($text, '(?im)^\s*Class\s*=\s*"?([^"\r\n;]+)')).Groups[1].Value.Trim()
+            version = ([regex]::Match($text, '(?im)^\s*DriverVer\s*=\s*[^,\r\n]*,\s*([0-9.]+)')).Groups[1].Value
+            ids     = @($ids | Sort-Object -Unique)
+        }
+    }
+    $info = [ordered]@{
+        model   = (Get-MacModel)
+        package = $(if ($script:Package) { $script:Package.Id } else { Split-Path -Leaf $folder })
+        date    = $(if ($script:Package) { $script:Package.Date.ToString('yyyy-MM-dd') } else { '' })
+        drivers = @($drivers)
+    }
+    [IO.File]::WriteAllText($path, ($info | ConvertTo-Json -Depth 5 -Compress), (New-Object Text.UTF8Encoding($false)))
+    Write-Step "Driver list for $($info.model) ($($info.drivers.Count) drivers) written to $path"
 }
 
 # Some older Boot Camp packages ship drivers inside installers instead of loose INFs: unpack those too.
@@ -295,7 +424,7 @@ function Exit-Pass([int] $code) {
 # installs drivers from it as SYSTEM: only Administrators and SYSTEM may write there. A folder
 # that existed before this run (not left by an earlier pass of ours) is not trusted: start over.
 function Protect-WorkFolder {
-    if ($Source -or $DryRun) { return }
+    if ($Source -or $DryRun -or $Manifest) { return }
     # Ours only if Administrators or SYSTEM own it, nobody else may write to it, and an earlier
     # pass left its counter.
     if (Test-Path $Work) {
@@ -328,6 +457,12 @@ try {
         for ($i = 0; $i -lt 24 -and -not (Test-Connection swscan.apple.com -Count 1 -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep 5 }
     }
     if (-not $SevenZip -or -not (Test-Path $SevenZip)) { throw '7-Zip (7z.exe) is required.' }
+    if ($Manifest) {
+        $folder = (Resolve-Path (Get-BootCampFolder)).ProviderPath
+        Expand-DriverInstallers $folder
+        Write-DriverManifest $folder $Manifest
+        exit 0
+    }
     $model = Get-MacModel
     if ((Get-CimInstance Win32_ComputerSystem).Manufacturer -notmatch 'Apple' -and -not $Model) {
         Write-Step 'Not an Apple computer; nothing to do.'; Exit-Pass 0
@@ -335,53 +470,59 @@ try {
     $needy = @(Get-NeedyDevices)
     if (-not $needy) { Write-Step "All devices on this $model have working drivers."; Exit-Pass (Install-PrecisionTouchpad $model) }
     Write-Step "Devices without a working driver: $($needy.Count)"
-    $needy | ForEach-Object { Write-Step "  - $($_.Name) [code $($_.ConfigManagerErrorCode)]" }
+    $needy | ForEach-Object { Write-Step "  - $(Get-DeviceName $_) [code $($_.ConfigManagerErrorCode)]" }
+
+    # Without a download: if the built-in list says Apple's package has nothing for these devices,
+    # skip its 0.5-1.8 GB download and go straight to Windows Update.
+    if (-not $Source) {
+        $listed = Get-ListedPackage $model
+        if ($listed) {
+            $lookup = New-DriverLookup $listed.Drivers
+            $fixable = @($needy | Where-Object { @(Find-DriverCandidates $lookup $_).Count -gt 0 })
+            if (-not $fixable) {
+                Write-Step "Boot Camp package $($listed.Id) has no driver for these devices: not downloading it."
+                Complete-Run 0 0 $needy
+            }
+            foreach ($device in $fixable) { Write-Step "Apple's package has: $(Get-DeviceName $device) -> $((Find-DriverCandidates $lookup $device) -join ', ')" }
+        }
+    }
 
     $folder = (Resolve-Path (Get-BootCampFolder)).ProviderPath
-    $index = @(Get-DriverIndex $folder)
-    $matched = @{}
-    $unmatched = @()
+    $matched = @{}       # INF path -> devices it may drive
+    $done = @{}          # device -> its candidate INFs
     $tryMatch = {
+        $lookup = New-DriverLookup @(Get-DriverIndex $folder | ForEach-Object { [pscustomobject]@{ Key = $_.Path; Ids = $_.Ids } })
         foreach ($device in $needy) {
-            if ($matched.Values | Where-Object { $_ -contains $device.PNPDeviceID }) { continue }
-            # Most specific hardware ID first, as Windows ranks them.
-            $hit = $null
-            foreach ($hw in $device.HardwareID + @($device.CompatibleID)) {
-                if (-not $hw) { continue }
-                $hit = $index | Where-Object { $_.Ids -contains $hw.ToUpperInvariant() } | Select-Object -First 1
-                if ($hit) { break }
+            if ($done.ContainsKey($device.PNPDeviceID)) { continue }
+            $hits = @(Find-DriverCandidates $lookup $device)
+            if (-not $hits) { continue }
+            $done[$device.PNPDeviceID] = $hits
+            foreach ($inf in $hits) {
+                if (-not $matched[$inf]) { $matched[$inf] = @() }
+                $matched[$inf] += $device.PNPDeviceID
             }
-            if ($hit) {
-                if (-not $matched[$hit.Path]) { $matched[$hit.Path] = @() }
-                $matched[$hit.Path] += $device.PNPDeviceID
-            }
+            if ($hits.Count -gt 1) { Write-Step "$(Get-DeviceName $device): $($hits.Count) Apple drivers fit, Windows keeps the best" }
         }
     }
     & $tryMatch
-    if (@($needy).Count -gt (@($matched.Values | ForEach-Object { $_ }).Count)) {
+    if ($done.Count -lt $needy.Count) {
         Expand-DriverInstallers $folder
-        $index = @(Get-DriverIndex $folder)
         & $tryMatch
     }
-    $done = @($matched.Values | ForEach-Object { $_ })
-    $unmatched = @($needy | Where-Object { $done -notcontains $_.PNPDeviceID })
+    $unmatched = @($needy | Where-Object { -not $done.ContainsKey($_.PNPDeviceID) })
 
+    # pnputil /install only replaces a device's driver when the new one ranks better, so offering
+    # every candidate leaves each device on the best of them whatever the order.
     $failed = 0
-    foreach ($inf in $matched.Keys) {
-        Write-Step "Driver: $($inf.Substring($folder.Length).TrimStart('\'))"
+    foreach ($inf in $matched.Keys | Sort-Object) {
+        # Folder\file.inf: the Boot Camp folder's path can be spelled differently (8.3 names) from the INF's.
+        Write-Step "Driver: $(Split-Path -Leaf (Split-Path -Parent $inf))\$(Split-Path -Leaf $inf)"
         if ($DryRun) { continue }
         $output = Invoke-Native pnputil.exe @('/add-driver', $inf, '/install')
         if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010 -and $LASTEXITCODE -ne 259) { $failed++; Write-Step "  failed ($LASTEXITCODE): $($output | Select-Object -Last 1)" }
     }
-    foreach ($device in $unmatched) { Write-Step "No Apple driver for: $($device.Name)" }
-    # Many devices on T2 Macs (and the Wi-Fi card) get their drivers from Windows Update, not Boot
-    # Camp. A fresh Windows only fetches those later on its own: ask for them now.
-    if ($unmatched -and -not $All) { $wu = Install-WindowsUpdateDrivers; if ($wu -gt 0) { $matched['Windows Update'] = @('wu') } }
     Write-Step ("{2} {0} driver(s){1}." -f ($matched.Count - $failed), $(if ($failed) { ", $failed failed" } else { '' }), $(if ($DryRun) { 'Would install' } else { 'Installed' }))
-    $failed += Install-PrecisionTouchpad $model
-    if ($failed) { Exit-Pass 1 }
-    # Something was installed: devices behind it may appear after a restart.
-    Exit-Pass $(if ($matched.Count -gt 0) { 3 } else { 0 })
+    Complete-Run $matched.Count $failed $unmatched
 }
 catch {
     Write-Step "Error: $($_.Exception.Message)"

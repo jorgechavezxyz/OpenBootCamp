@@ -706,7 +706,12 @@ internal sealed partial class ControlPanel : Form
             return;
         }
         ReadPower();
-        System.Threading.Tasks.Task.Run(() => { wifiRecoveryState = PowerClient.WifiRecovery(null); });
+        // Background read for Settings; left unknown (null) if the service can't answer.
+        var wifiRead = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { wifiRecoveryState = PowerClient.WifiRecovery(null); }
+            catch (Exception) { wifiRecoveryState = null; }
+        });
         UpdateCoolingUi();
         await RefreshTdp();
         refreshStarted = true;
@@ -1412,8 +1417,11 @@ internal sealed partial class ControlPanel : Form
         {
             const int M = 20, W = 520;
             Place(dialog, new Header("\uE90F", "Tools"), M, 16, W, 30);
-            var trackpad = Place(dialog, new FlatButton("\uEFA5", "Trackpad driver"), M, 56, (W - 8) / 2, 44);
-            var audio = Place(dialog, new FlatButton("\uE767", "Audio"), M + (W - 8) / 2 + 8, 56, (W - 8) / 2, 44);
+            const int Third = (W - 16) / 3;
+            var drivers = Place(dialog, new FlatButton("\uE772", "Drivers"), M, 56, Third, 44);
+            var trackpad = Place(dialog, new FlatButton("\uEFA5", "Trackpad driver"), M + Third + 8, 56, Third, 44);
+            var audio = Place(dialog, new FlatButton("\uE767", "Audio"), M + 2 * (Third + 8), 56, Third, 44);
+            drivers.Click += delegate { ShowDrivers(); };
             trackpad.Enabled = audio.Enabled = !preview;
             // The trackpad tool only handles the USB trackpad of the 13-inch 2018–2019 MacBook Pro (A1989).
             string id = MacModels.Current != null ? MacModels.Current.Id : null;
@@ -1430,7 +1438,7 @@ internal sealed partial class ControlPanel : Form
             restoreTouch.Click += async delegate { dialog.Close(); await TouchBarSetupClicked(); };
             report.Click += delegate { ShowDiagnostics(); };
 
-            var head = Place(dialog, new Header("\uE9D9", "System check"), M, 124, W, 30);
+            var head = Place(dialog, new Header("\uE9D9", "System check"), M, 164, W, 30);
             head.Detail = "Version " + Application.ProductVersion.Replace(".0.0", ".0");
             var list = Place(dialog, new CheckList { Placeholder = preview ? "Disabled in preview mode." : "Checking…" }, M, 206, W, 7 * 40);
             var copy = Place(dialog, new FlatButton("\uE8C8", "Copy report for support"), M, 206 + 7 * 40 + 14, 260, 40);

@@ -40,6 +40,12 @@ internal sealed class TouchBarHost : IDisposable
     private static float EaseInOut(double t) { t = Math.Max(0, Math.Min(1, t)); return (float)(t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2); }
 
     private const double OpenMs = 250, CloseMs = 200, PressMs = 0, ReleaseMs = 150;
+
+    // 0..1 through an animation of the given length; a length of 0 (PressMs) means instant.
+    private static double Progress(System.Diagnostics.Stopwatch clock, double ms)
+    {
+        return ms <= 0 ? 1 : Math.Min(1, clock.Elapsed.TotalMilliseconds / ms);
+    }
     private const int CollapseDelay = 4000;
     private readonly Timer collapseTimer;
     // While a volume or brightness slider is open, follows changes made elsewhere (Windows' own
@@ -465,7 +471,7 @@ internal sealed class TouchBarHost : IDisposable
                     }
                     if (pressed >= 0)
                     {
-                        double p = PressMs <= 0 ? 1 : Math.Min(1, pressClock.Elapsed.TotalMilliseconds / PressMs);
+                        double p = Progress(pressClock, PressMs);
                         state.PressAmount = (float)(1 - Math.Pow(1 - p, 2));
                         if (p < 1) animating = true;
                     }

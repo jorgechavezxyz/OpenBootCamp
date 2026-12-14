@@ -5,13 +5,14 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("openbootcamp")]
 [assembly: System.Reflection.AssemblyProduct("openbootcamp")]
-[assembly: System.Reflection.AssemblyVersion("0.5.5.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.5.5.0")]
+[assembly: System.Reflection.AssemblyVersion("0.5.6.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.5.6.0")]
 
 // Tools: System check: one row per piece of setup, green when it works, amber with the reason when not.
 internal sealed class CheckList : Control
 {
-    internal System.Collections.Generic.List<string[]> Rows = new System.Collections.Generic.List<string[]>();   // ok, name, detail
+    // state ("1" ok/green, "0" attention/amber, "2" broken/red, "3" info/grey), name, detail
+    internal System.Collections.Generic.List<string[]> Rows = new System.Collections.Generic.List<string[]>();
     internal string Placeholder = "";
 
     internal CheckList()
@@ -21,6 +22,24 @@ internal sealed class CheckList : Control
         Font = Theme.F("Segoe UI", 10f);
     }
 
+    // Name column width (unscaled); wider lists can show longer part names.
+    internal int NameWidth = 170;
+    private readonly ToolTip tip = new ToolTip();
+    private int tipRow = -1;
+
+    // The full text of a row whose detail doesn't fit.
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int row = (int)(e.Y / Theme.S(40));
+        if (row == tipRow) return;
+        tipRow = row;
+        if (row >= 0 && row < Rows.Count) tip.SetToolTip(this, Rows[row][1] + ": " + Rows[row][2]);
+        else tip.SetToolTip(this, null);
+    }
+
+    protected override void Dispose(bool disposing) { if (disposing) tip.Dispose(); base.Dispose(disposing); }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
@@ -29,7 +48,7 @@ internal sealed class CheckList : Control
         using (var card = new SolidBrush(Theme.Card))
         using (GraphicsPath shape = Rounded(new RectangleF(0, 0, Width - 1, Height - 1), Theme.S(8)))
             g.FillPath(card, shape);
-        float pad = Theme.S(14), rowH = Theme.S(40), nameW = Theme.S(170);
+        float pad = Theme.S(14), rowH = Theme.S(40), nameW = Theme.S(NameWidth);
         if (Rows.Count == 0)
         {
             TextRenderer.DrawText(g, Placeholder, Font, new Rectangle((int)pad, 0, Width - (int)(2 * pad), (int)rowH), Theme.Muted,
@@ -41,9 +60,11 @@ internal sealed class CheckList : Control
             for (int i = 0; i < Rows.Count; i++)
             {
                 float y = i * rowH;
-                bool ok = Rows[i][0] == "1";
+                string state = Rows[i][0];
+                Color colour = state == "1" ? Color.FromArgb(64, 196, 110) : state == "2" ? Color.FromArgb(232, 84, 72)
+                    : state == "3" ? Color.FromArgb(140, 140, 140) : Color.FromArgb(236, 168, 60);
                 float d = Theme.S(9);
-                using (var dot = new SolidBrush(ok ? Color.FromArgb(64, 196, 110) : Color.FromArgb(236, 168, 60)))
+                using (var dot = new SolidBrush(colour))
                     g.FillEllipse(dot, pad, y + (rowH - d) / 2, d, d);
                 var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
                 TextRenderer.DrawText(g, Rows[i][1], Font, new Rectangle((int)(pad + d + Theme.S(10)), (int)y, (int)nameW, (int)rowH), Theme.Text, flags);
