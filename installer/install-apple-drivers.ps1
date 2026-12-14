@@ -13,6 +13,8 @@ param(
     [switch] $Resume,             # run by the startup task after a restart: another pass, then clean up
     [string] $Source,             # an already-extracted Boot Camp folder (offline / no Wi-Fi)
     [switch] $All,                # also update devices that work with a generic driver
+    [string] $Devices,            # only these devices (PNP device IDs separated by |), working or not: the
+                                  # Drivers page's "Use Apple's drivers" for ones on a generic or older driver
     [switch] $DryRun,             # download and match, but install nothing
     [switch] $Keep,               # keep the download and extracted files
     [switch] $NoPrecisionTouchpad, # skip the precision touchpad driver for pre-2018 Macs
@@ -30,13 +32,19 @@ $Catalog = 'https://swscan.apple.com/content/catalogs/others/index-11-10.15-10.1
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $log = Join-Path $env:ProgramData 'openbootcamp\apple-drivers.log'
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
-function Write-Step([string] $text) { $line = (Get-Date -Format 'HH:mm:ss') + '  ' + $text; Write-Host $line; try { Add-Content $log $line -ErrorAction Stop } catch { } }
+# The console shows the time; the log, kept across runs and days, the date too.
+function Write-Step([string] $text) { $now = Get-Date; Write-Host ($now.ToString('HH:mm:ss') + '  ' + $text); try { Add-Content $log ($now.ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $text) -ErrorAction Stop } catch { } }
+if (-not $Manifest) { try { Add-Content $log ("---- " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "  run as $([Security.Principal.WindowsIdentity]::GetCurrent().Name): " + (($PSBoundParameters.Keys | ForEach-Object { "-$_" }) -join ' ')) -ErrorAction Stop } catch { } }
 
 # A device's name for the log; some unconfigured devices have none, so their ID stands in.
 function Get-DeviceName($device) { if ($device.Name -and $device.Name.Trim()) { $device.Name } else { $device.PNPDeviceID } }
 
 # Devices that need a driver: present, with a Device Manager problem (no driver, failed start...).
 function Get-NeedyDevices {
+    if ($Devices) {
+        $wanted = @($Devices -split '\|' | ForEach-Object { $_.Trim().ToUpperInvariant() } | Where-Object { $_ })
+        return Get-CimInstance Win32_PnPEntity | Where-Object { $_.Present -ne $false -and $_.HardwareID -and $wanted -contains $_.PNPDeviceID.ToUpperInvariant() }
+    }
     Get-CimInstance Win32_PnPEntity | Where-Object {
         $_.Present -ne $false -and $_.HardwareID -and ($All -or $_.ConfigManagerErrorCode -ne 0)
     }
@@ -283,7 +291,8 @@ function Complete-Run([int] $installed, [int] $failed, $unmatched) {
     foreach ($device in $unmatched) { Write-Step "No Apple driver for: $(Get-DeviceName $device)" }
     # Many devices on T2 Macs (and the Wi-Fi card) get their drivers from Windows Update, not Boot
     # Camp. A fresh Windows only fetches those later on its own: ask for them now.
-    if ($unmatched -and -not $All) { $wu = Install-WindowsUpdateDrivers; if ($wu -gt 0) { $installed++ } }
+    # Not for chosen devices: they work already, and Windows Update brings its own drivers on its own.
+    if ($unmatched -and -not $All -and -not $Devices) { $wu = Install-WindowsUpdateDrivers; if ($wu -gt 0) { $installed++ } }
     $failed += Install-PrecisionTouchpad $model
     if ($failed) { Exit-Pass 1 }
     # Something was installed: devices behind it may appear after a restart.
@@ -331,7 +340,7 @@ function Expand-DriverInstallers([string] $folder) {
 # mac-precision-touchpad driver (Microsoft-signed, pinned by SHA-256) makes it a Windows precision
 # touchpad with gestures. Installed only for trackpads its INF lists, never on T2 Macs.
 function Install-PrecisionTouchpad([string] $model) {
-    if ($NoPrecisionTouchpad -or $T2Models -contains $model -or $Source) { return 0 }
+    if ($NoPrecisionTouchpad -or $Devices -or $T2Models -contains $model -or $Source) { return 0 }
     # Optional extra: a download or install problem is logged, never reported as a failed driver setup.
     try { return (Install-PrecisionTouchpadCore $model) }
     catch { Write-Step "Precision touchpad driver skipped: $($_.Exception.Message)"; return 0 }
@@ -468,8 +477,9 @@ try {
         Write-Step 'Not an Apple computer; nothing to do.'; Exit-Pass 0
     }
     $needy = @(Get-NeedyDevices)
+    if (-not $needy -and $Devices) { Write-Step 'The chosen devices are no longer connected.'; Exit-Pass 0 }
     if (-not $needy) { Write-Step "All devices on this $model have working drivers."; Exit-Pass (Install-PrecisionTouchpad $model) }
-    Write-Step "Devices without a working driver: $($needy.Count)"
+    Write-Step "$(if ($Devices) { 'Devices to move to Apple''s driver' } else { 'Devices without a working driver' }): $($needy.Count)"
     $needy | ForEach-Object { Write-Step "  - $(Get-DeviceName $_) [code $($_.ConfigManagerErrorCode)]" }
 
     # Without a download: if the built-in list says Apple's package has nothing for these devices,
@@ -513,16 +523,20 @@ try {
 
     # pnputil /install only replaces a device's driver when the new one ranks better, so offering
     # every candidate leaves each device on the best of them whatever the order.
-    $failed = 0
+    # 259: added to the driver store, but a better-ranked driver already runs the device: not a change.
+    $failed = 0; $changed = 0
     foreach ($inf in $matched.Keys | Sort-Object) {
         # Folder\file.inf: the Boot Camp folder's path can be spelled differently (8.3 names) from the INF's.
         Write-Step "Driver: $(Split-Path -Leaf (Split-Path -Parent $inf))\$(Split-Path -Leaf $inf)"
         if ($DryRun) { continue }
         $output = Invoke-Native pnputil.exe @('/add-driver', $inf, '/install')
-        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010 -and $LASTEXITCODE -ne 259) { $failed++; Write-Step "  failed ($LASTEXITCODE): $($output | Select-Object -Last 1)" }
+        if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 3010) { $changed++ }
+        elseif ($LASTEXITCODE -eq 259) { Write-Step '  kept the driver already in use (it ranks better)' }
+        else { $failed++; Write-Step "  failed ($LASTEXITCODE): $($output | Select-Object -Last 1)" }
     }
-    Write-Step ("{2} {0} driver(s){1}." -f ($matched.Count - $failed), $(if ($failed) { ", $failed failed" } else { '' }), $(if ($DryRun) { 'Would install' } else { 'Installed' }))
-    Complete-Run $matched.Count $failed $unmatched
+    if ($DryRun) { $changed = $matched.Count; Write-Step "Would offer $($matched.Count) driver(s)." }
+    else { Write-Step ("Installed {0} driver(s){1}." -f $changed, $(if ($failed) { ", $failed failed" } else { '' })) }
+    Complete-Run $changed $failed $unmatched
 }
 catch {
     Write-Step "Error: $($_.Exception.Message)"

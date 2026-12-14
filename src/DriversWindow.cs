@@ -33,9 +33,11 @@ internal sealed partial class ControlPanel
             var refresh = Place(dialog, new FlatButton("", "Check again"), M + 268, 100 + Visible * 40 + 14, 150, 40);
             var note = Place(dialog, new Caption("", 9f, Theme.Muted), M + 426, 100 + Visible * 40 + 14, W - 426, 40);
             install.Enabled = refresh.Enabled = false;
-            install.Unavailable = "Every device has a working driver.";
 
             bool touchBarOwn = touchBarPath != null;
+            // Devices on a generic or older driver where Apple has one: what "Use Apple's drivers" moves.
+            var amberIds = new List<string>();
+            bool missingMode = true;
             Func<Task> load = async delegate
             {
                 install.Enabled = refresh.Enabled = false;
@@ -46,11 +48,12 @@ internal sealed partial class ControlPanel
                 if (dialog.IsDisposed) return;
                 var cells = new List<string[]>();
                 int broken = 0, attention = 0;
+                amberIds.Clear();
                 foreach (DriverCheck.Row r in rows)
                 {
                     cells.Add(r.Cells());
                     if (r.State == DriverCheck.State.Broken) broken += r.Count;
-                    if (r.State == DriverCheck.State.Attention) attention += r.Count;
+                    if (r.State == DriverCheck.State.Attention) { attention += r.Count; amberIds.AddRange(r.DeviceIds); }
                 }
                 list.Rows = cells;
                 list.Placeholder = "No Apple drivers found.";
@@ -59,25 +62,33 @@ internal sealed partial class ControlPanel
                 list.Invalidate();
                 note.Text = broken > 0 ? broken + (broken == 1 ? " device has" : " devices have") + " no working driver."
                     : attention > 0 ? "All devices work. " + attention + " could use Apple's driver." : "All devices have working drivers.";
-                install.Enabled = broken > 0 && !preview && File.Exists(DriverInstaller);
-                if (broken > 0 && !File.Exists(DriverInstaller)) install.Unavailable = "The Apple driver installer isn't in this copy of openbootcamp. Run setup again.";
+                // Missing drivers first; once every device works, the same button moves amber ones to Apple's.
+                missingMode = broken > 0 || amberIds.Count == 0;
+                install.Text = missingMode ? "Install missing drivers" : "Use Apple's drivers";
+                install.Invalidate();
+                bool work = missingMode ? broken > 0 : amberIds.Count > 0;
+                install.Enabled = true;   // greyed but clickable when unavailable: a click says why
+                install.Unavailable = !work ? "Every device has a working driver."
+                    : preview ? "Installing drivers is off in preview mode."
+                    : !File.Exists(DriverInstaller) ? "The Apple driver installer isn't in this copy of openbootcamp. Run setup again." : null;
                 refresh.Enabled = true;
             };
             refresh.Click += async delegate { await load(); };
             install.Click += async delegate
             {
                 install.Enabled = refresh.Enabled = false;
-                note.Text = "Installing from Apple (can download about 1 GB)…";
+                string devices = missingMode ? null : String.Join("|", amberIds);
+                note.Text = missingMode ? "Installing from Apple (can download about 1 GB)…" : "Moving " + amberIds.Count + " device(s) to Apple's drivers (can download about 1 GB)…";
                 int code;
-                try { code = await Task.Run(() => RunDriverInstaller()); }
+                try { code = await Task.Run(() => RunDriverInstaller(devices)); }
                 catch (Exception ex) { note.Text = ex.Message; refresh.Enabled = true; return; }
                 if (dialog.IsDisposed) return;
                 if (code == 1223) { note.Text = "Cancelled."; refresh.Enabled = true; return; }
                 await load();
                 note.Text = code == 3 ? "Drivers installed. Restart Windows: more Apple devices can appear after a restart."
                     : code == 0 ? note.Text
-                    : code == 2 ? "Couldn't reach Apple's server. Connect to the internet (Ethernet or USB tethering) and try again."
-                    : "Some drivers failed. Details: " + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"openbootcamp\apple-drivers.log");
+                    : code == 2 ? "Couldn't get Apple's drivers (no internet, or the download failed its check). Details: " + DriverLog
+                    : "Some drivers failed. Details: " + DriverLog;
             };
             dialog.Shown += async delegate { await load(); };
             Theme.ShowScaled(dialog, this);
@@ -87,15 +98,19 @@ internal sealed partial class ControlPanel
     [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
     private static extern int SetWindowTheme(IntPtr window, string app, string idList);
 
+    private static string DriverLog { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"openbootcamp\apple-drivers.log"); } }
+
     private static string DriverInstaller { get { return Path.Combine(Application.StartupPath, @"tools\install-apple-drivers.ps1"); } }
 
     // Runs setup's Apple driver installer elevated, in a window so its progress shows. Returns its
     // exit code (0 done, 1 some failed, 2 couldn't download, 3 restart to finish), 1223 if UAC
     // was declined.
-    private static int RunDriverInstaller()
+    // devices: only these (PNP device IDs, | separated), for "Use Apple's drivers"; null for every
+    // device without a working driver.
+    private static int RunDriverInstaller(string devices)
     {
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
-            "-NoProfile -ExecutionPolicy Bypass -File \"" + DriverInstaller + "\"")
+            "-NoProfile -ExecutionPolicy Bypass -File \"" + DriverInstaller + "\"" + (String.IsNullOrEmpty(devices) ? "" : " -Devices \"" + devices.Replace("\"", "") + "\""))
         { UseShellExecute = true, Verb = "runas" };
         try
         {

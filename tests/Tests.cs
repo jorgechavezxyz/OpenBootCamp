@@ -97,6 +97,25 @@ internal static class OpenBootCampTests
         Check(RowFor(rows, "Intel thing") == null, "unrelated working devices are left out");
         Equal(DriverCheck.State.Broken, rows[0].State, "problems first");
         Check(DriverCheck.ParseVersion("10.25.00.8") != null && DriverCheck.ParseVersion("n/a") == null, "version parsing");
+        Equal(2, RowFor(rows, "System Device").DeviceIds.Count, "a shared row keeps every device for Use Apple's drivers");
+        Equal("USB Composite Device", RowFor(rows, "USB Composite Device").DeviceIds[0], "amber row carries its device");
+        Equal("Other", RowFor(rows, "Mystery").Part, "unknown broken device without a class");
+        Equal("System", DriverCheck.UnmatchedPart("System"), "unknown System-class device: no chipset guess");
+        Equal("Storage", DriverCheck.UnmatchedPart("hdc"), "unknown device: readable class");
+
+        // Matched only through a compatible ID (a device class): Windows' driver is not flagged.
+        var classPkg = new DriverCheck.Package { Id = "x" };
+        classPkg.Drivers.Add(new DriverCheck.Driver { Inf = "AppleCamera64.inf", Folder = "AppleCamera", Class = "Image", Version = "6.1.6500.0", Ids = new[] { @"USB\CLASS_0E" } });
+        var webcam = Dev("USB webcam", "Microsoft", "10.0.1", 0, @"USB\VID_1234&PID_0001", @"USB\CLASS_0E");
+        webcam.Specific = 1;
+        Equal(DriverCheck.State.Ok, DriverCheck.Compare(new System.Collections.Generic.List<DriverCheck.Device> { webcam }, classPkg, false)[0].State, "compatible-ID match is not amber");
+        var gpuPkg = new DriverCheck.Package { Id = "y" };
+        gpuPkg.Drivers.Add(new DriverCheck.Driver { Inf = "igdlh64.inf", Folder = "Graphics", Class = "Display", Version = "26.0.0.1", Ids = new[] { @"PCI\VEN_8086&DEV_3EA5" } });
+        var gpu = Dev("Intel graphics", "Microsoft", "10.0.1", 0, @"PCI\VEN_8086&DEV_3EA5&SUBSYS_0000&REV_01", @"PCI\VEN_8086&DEV_3EA5");
+        gpu.Specific = 1;
+        Equal(DriverCheck.State.Attention, DriverCheck.Compare(new System.Collections.Generic.List<DriverCheck.Device> { gpu }, gpuPkg, false)[0].State, "PCI vendor+device compatible ID counts as specific");
+        webcam.Specific = -1;
+        Equal(DriverCheck.State.Attention, DriverCheck.Compare(new System.Collections.Generic.List<DriverCheck.Device> { webcam }, classPkg, false)[0].State, "hardware-ID match on a generic driver is amber");
 
         // The shipped driver list parses and knows this repo's reference Mac.
         string file = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\drivers\apple-drivers.json");
@@ -122,6 +141,21 @@ internal static class OpenBootCampTests
             listed++;
         }
         Check(listed > 60, "model table read (" + listed + " models)");
+        // Every driver in every list gets a readable part name, never a raw Windows class.
+        var parts = new System.Collections.Generic.HashSet<string> { "Wi-Fi", "Bluetooth", "Trackpad", "Keyboard", "Touch Bar", "Camera", "Audio", "Graphics",
+            "Ethernet", "Network", "Storage", "Card reader", "Intel chipset", "Apple system", "Modem" };
+        var odd = new System.Collections.Generic.List<string>();
+        foreach (object listedPkg in ((System.Collections.Generic.Dictionary<string, object>)data["packages"]).Values)
+            foreach (object o in (System.Collections.ArrayList)((System.Collections.Generic.Dictionary<string, object>)listedPkg)["drivers"])
+            {
+                var d = (System.Collections.Generic.Dictionary<string, object>)o;
+                string part = DriverCheck.Part(d["folder"] + " " + d["inf"], (string)d["class"]);
+                if (!parts.Contains(part) && !odd.Contains(part)) odd.Add(part);
+            }
+        Check(odd.Count == 0, "every listed driver has a part name (odd: " + string.Join(", ", odd) + ")");
+        Equal("Audio", DriverCheck.Part("10.22 IntcDAud.inf", "MEDIA"), "old Intel display audio is Audio");
+        Equal("Wi-Fi", DriverCheck.Part("AtherosInstaller64.unpacked netathrx.inf", "Net"), "Atheros Wi-Fi");
+        Equal("Storage", DriverCheck.Part("All cougide.inf", "hdc"), "IDE controller is Storage");
         // Reading the live device list works on any Windows PC.
         Check(DriverCheck.Installed().Count > 0, "installed devices read");
     }

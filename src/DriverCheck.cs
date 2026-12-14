@@ -24,6 +24,7 @@ internal static class DriverCheck
         internal string Id, Name, Class, Provider, Version;
         internal string[] HardwareIds = new string[0];
         internal int Problem;   // Device Manager problem code, 0 = working
+        internal int Specific = -1;   // how many of HardwareIds are hardware IDs (the rest compatible IDs); -1 = all
     }
 
     internal sealed class Driver
@@ -43,6 +44,7 @@ internal static class DriverCheck
         internal State State;
         internal string Part, Name, Detail;
         internal int Count = 1;
+        internal List<string> DeviceIds = new List<string>();   // the devices this row stands for
         internal string[] Cells() { return new[] { ((int)State).ToString(), Part, (Count > 1 ? Count + " × " : "") + Name + "  ·  " + Detail }; }
     }
 
@@ -106,13 +108,14 @@ internal static class DriverCheck
             {
                 if (o["Present"] is bool && !(bool)o["Present"]) continue;
                 var ids = new List<string>();
-                foreach (string key in new[] { "HardwareID", "CompatibleID" })
-                    if (o[key] is string[]) ids.AddRange((string[])o[key]);
+                if (o["HardwareID"] is string[]) ids.AddRange((string[])o["HardwareID"]);
+                int specific = ids.Count;
+                if (o["CompatibleID"] is string[]) ids.AddRange((string[])o["CompatibleID"]);
                 if (ids.Count == 0) continue;
                 var d = new Device
                 {
                     Id = o["DeviceID"] as string, Name = (o["Name"] as string) ?? "Unknown device", Class = o["PNPClass"] as string,
-                    HardwareIds = ids.ToArray(), Problem = o["ConfigManagerErrorCode"] == null ? 0 : Convert.ToInt32(o["ConfigManagerErrorCode"]),
+                    HardwareIds = ids.ToArray(), Specific = specific, Problem = o["ConfigManagerErrorCode"] == null ? 0 : Convert.ToInt32(o["ConfigManagerErrorCode"]),
                 };
                 ManagementBaseObject s;
                 if (d.Id != null && signed.TryGetValue(d.Id, out s)) { d.Provider = s["DriverProviderName"] as string; d.Version = s["DriverVersion"] as string; }
@@ -127,7 +130,8 @@ internal static class DriverCheck
     internal static string Part(string folder, string deviceClass)
     {
         string f = (folder ?? "").ToLowerInvariant();
-        if (f.Contains("wireless") || f.Contains("wlan")) return "Wi-Fi";
+        if (f.Contains("wireless") || f.Contains("wlan") || f.Contains("atheros") || f.Contains("netathr") || f.Contains("bcmwl")) return "Wi-Fi";
+        if (f.Contains("marvell") || f.Contains("yk6")) return "Ethernet";
         if (f.Contains("bluetooth") || f.Contains("uhe")) return "Bluetooth";
         if (f.Contains("trackpad") || f.Contains("multitouch")) return "Trackpad";
         if (f.Contains("keyboard") && !f.Contains("wireless")) return "Keyboard";
@@ -140,7 +144,38 @@ internal static class DriverCheck
         if (f.Contains("cardreader")) return "Card reader";
         if (f.Contains("mei") || f.Contains("serialio") || f.Contains("sst") || f.Contains("chipset") || f.Contains("thunderbolt")) return "Intel chipset";
         if (f.StartsWith("apple") || f.Contains("keymanager") || f.Contains("hal")) return "Apple system";
-        return String.IsNullOrEmpty(deviceClass) ? "Other" : deviceClass;
+        // Older packages name folders by version or OS ("10.22", "All", "WIN7"): fall back on the
+        // driver's Windows class, so the page never shows raw class names like "hdc" or "MEDIA".
+        switch ((deviceClass ?? "").ToLowerInvariant())
+        {
+            case "": return "Other";
+            case "net": return "Network";
+            case "media": return "Audio";
+            case "display": return "Graphics";
+            case "hdc": case "scsiadapter": return "Storage";
+            case "sdhost": return "Card reader";
+            case "bluetooth": return "Bluetooth";
+            case "camera": case "image": return "Camera";
+            case "keyboard": return "Keyboard";
+            case "mouse": return "Trackpad";
+            case "system": case "usb": case "usbfunctioncontroller": case "ports": case "sensor": return "Intel chipset";
+            case "apple system": return "Apple system";
+            default: return deviceClass;
+        }
+    }
+
+    // A device no Apple driver matches: a readable class name, without guessing it is Intel's chipset.
+    internal static string UnmatchedPart(string deviceClass)
+    {
+        string p = Part("", deviceClass);
+        return p == "Intel chipset" ? "System" : p;
+    }
+
+    // An ID that names the maker (PCI vendor, USB vendor), not just a device class.
+    internal static bool NamesVendor(string id)
+    {
+        string u = (id ?? "").ToUpperInvariant();
+        return u.Contains("VEN_") || u.Contains("VID_");
     }
 
     internal static Version ParseVersion(string s)
@@ -162,16 +197,22 @@ internal static class DriverCheck
         foreach (Device dev in devices)
         {
             Driver hit = null;
-            foreach (string id in dev.HardwareIds)
-                if (id != null && byId.TryGetValue(id.ToUpperInvariant(), out hit)) break;
+            int at = 0;
+            for (; at < dev.HardwareIds.Length; at++)
+                if (dev.HardwareIds[at] != null && byId.TryGetValue(dev.HardwareIds[at].ToUpperInvariant(), out hit)) break;
+            // A class-only compatible ID (like "USB\Class_0E") says the device is of a kind Apple has a
+            // driver for, not that Apple's driver is meant for it: then Windows' own driver is fine.
+            // (PCI devices list their plain vendor and device ID as a compatible ID: that one counts.)
+            bool specificHit = hit != null && (dev.Specific < 0 || at < dev.Specific || NamesVendor(dev.HardwareIds[at]));
             bool apple = String.Equals(dev.Provider, "Apple", StringComparison.OrdinalIgnoreCase) || String.Equals(dev.Provider, "Apple Inc.", StringComparison.OrdinalIgnoreCase);
             // Not one of Apple's parts (Apple's own drivers from Windows Update are listed even when the
             // Boot Camp package knows them under other hardware IDs).
             if (hit == null && dev.Problem == 0 && !apple) continue;
 
-            string part = hit != null ? Part(hit.Folder + " " + hit.Inf, dev.Class) : apple ? Part(dev.Name, "Apple system") : (dev.Class ?? "Other");
+            string part = hit != null ? Part(hit.Folder + " " + hit.Inf, dev.Class) : apple ? Part(dev.Name, "Apple system") : UnmatchedPart(dev.Class);
             string installed = (dev.Provider ?? "No provider") + " " + (dev.Version ?? "");
             var row = new Row { Part = part, Name = dev.Name };
+            if (dev.Id != null) row.DeviceIds.Add(dev.Id);
             if (dev.Problem != 0)
             {
                 row.State = State.Broken;
@@ -183,10 +224,15 @@ internal static class DriverCheck
                 row.State = State.Ok;
                 row.Detail = installed.Trim();
             }
-            else if (String.Equals(dev.Provider, "Microsoft", StringComparison.OrdinalIgnoreCase))
+            else if (String.Equals(dev.Provider, "Microsoft", StringComparison.OrdinalIgnoreCase) && specificHit)
             {
                 if (part == "Touch Bar" && touchBarOwn) { row.State = State.Info; row.Detail = "driven by openbootcamp's Touch Bar"; }
                 else { row.State = State.Attention; row.Detail = "Windows' generic driver · Apple's package has " + hit.Version; }
+            }
+            else if (!specificHit)
+            {
+                row.State = State.Ok;
+                row.Detail = installed.Trim();
             }
             else
             {
@@ -198,7 +244,7 @@ internal static class DriverCheck
             }
             // One row for identical devices (Apple's null driver alone covers several "System Device"s).
             Row same = rows.Find(r => r.Part == row.Part && r.Name == row.Name && r.Detail == row.Detail);
-            if (same != null) same.Count++; else rows.Add(row);
+            if (same != null) { same.Count++; same.DeviceIds.AddRange(row.DeviceIds); } else rows.Add(row);
         }
         // Problems first, then by part.
         rows.Sort((a, b) =>
